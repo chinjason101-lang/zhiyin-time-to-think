@@ -1,18 +1,18 @@
+<h1 align="center">知音 · Time to Think</h1>
+
 <p align="center">
-  <img src="assets/zhiyin-public-preview.png" alt="Zhiyin Public Preview" width="100%">
+  听觉优先 · 流式处理 · 按需视频分镜
 </p>
 
-# 知音 · Time to Think
+---
 
-**An audio-first AI assistant for understanding audio and video content.**
+<h2 align="center">把时间还给自己。</h2>
 
-**听觉优先 · 流式处理 · 按需视频分镜**
+<h3 align="center">不止于听见，更在于理解。</h3>
 
-Audio-first · Streaming · On-demand Storyboards
+<h3 align="center">让信息获取更快，让思考慢下来。</h3>
 
-> Take back your time.
->
-> 把时间还给自己。
+---
 
 ## About Zhiyin
 
