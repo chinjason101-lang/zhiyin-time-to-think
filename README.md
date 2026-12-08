@@ -130,16 +130,153 @@ The project is under active development and testing. This repository currently s
 
 本项目正在持续开发与测试中。当前仓库用于公开介绍项目，源代码、安装说明及技术文档将在完成进一步审查与准备后发布。
 
-## Acknowledgements / 致谢
+## Engineering Contributions / 工程贡献
 
-The project builds upon and draws inspiration from [dsh-video-storyboard](https://github.com/SAOS-3624/dsh-video-storyboard), with further engineering work focused on audio-first processing, streaming architecture, resource management, and audio-video coordination.
+Zhiyin focuses on system-level engineering improvements for audio and video understanding, rather than developing new foundational speech recognition or language models.
 
-感谢原项目及其开发者为视频分镜和相关功能提供的工程基础与启发。
+The project's engineering work focuses on the following areas:
+
+| Area | Engineering Contributions |
+| --- | --- |
+| Audio-first Architecture | An audio-first processing architecture that prioritizes speech and semantic content while retaining access to visual information. |
+| Streaming Pipeline | Streaming audio extraction, segmented transcription, and coordinated processing to reduce unnecessary waiting. |
+| Hybrid ASR | Integration and coordination of multiple local speech recognition backends and cloud-based ASR services. |
+| Resource Management | CPU, GPU, and memory-aware scheduling, model lifecycle management, and idle resource release. |
+| On-demand Vision | On-demand video storyboards and visual evidence retrieval, reducing unnecessary visual processing. |
+| Unified Evidence | Unified timestamp-based transcription and visual evidence management, enabling traceable content understanding. |
+| Task Orchestration | Background task execution, queue management, cancellation, recovery, and reliable result delivery. |
+| Cross-device Experience | Cross-device task access and delivery of analysis results to the originating conversation. |
+| Security & Reliability | Task-level access control, data isolation, failure recovery, and safeguards against duplicate delivery. |
+
+知音的工程研发聚焦于音视频内容理解的系统级架构设计与工程优化，而非重新开发基础语音识别模型或大语言模型。
+
+主要工程研发方向包括：
+
+| 方向 | 工程贡献 |
+| --- | --- |
+| 听觉优先架构 | 以语音和语义内容为主要理解入口，同时保留按需获取视觉信息的能力。 |
+| 流式处理 | 流式音频提取、分段转写与协同处理，减少不必要的等待。 |
+| 混合语音识别 | 多种本地语音识别后端与云端 ASR 服务的集成和协同调度。 |
+| 资源管理 | 面向 CPU、GPU 和内存的资源调度、模型生命周期管理及空闲资源释放。 |
+| 按需视觉理解 | 按需生成视频分镜、获取视觉证据，减少不必要的视觉处理。 |
+| 统一证据体系 | 统一时间轴下的语音转写与视觉证据管理，支持内容理解与原始证据回溯。 |
+| 任务编排 | 后台任务执行、队列管理、任务取消、异常恢复及可靠结果交付。 |
+| 跨设备体验 | 跨设备任务访问，以及分析结果向原始会话的交付。 |
+| 安全与可靠性 | 任务级权限控制、数据隔离、故障恢复与防重复交付机制。 |
+
+These engineering efforts aim to balance processing efficiency, resource consumption, reliability, and user experience.
+
+The ultimate goal is not simply to process more content, but to give people greater freedom over their own time.
+
+这些工程改进旨在兼顾处理效率、资源消耗、系统可靠性与用户体验。
+
+我们的最终目标不是让人们处理更多信息，而是让人们能够更加自由地支配自己的时间。
+
+Detailed architecture documentation, performance benchmarks, and the validated feature scope will be published following further testing and review.
+
+详细技术架构、性能测试结果及经过验证的功能范围将在进一步测试与审查后公开。
 
 ---
 
-**知音 · Time to Think**
+## Technology & Acknowledgements / 技术生态与致谢
 
-*Take back your time.*
+Zhiyin builds upon an ecosystem of open-source software, AI models, and cloud services.
 
-*把时间还给自己。*
+We sincerely appreciate the developers, researchers, and communities whose work has made this project possible.
+
+知音建立在开放的软件生态、人工智能模型与云服务之上。我们诚挚感谢为这些技术的发展作出贡献的开发者、研究者及开源社区。
+
+### Upstream Project / 上游项目
+
+- [dsh-video-storyboard](https://github.com/SAOS-3624/dsh-video-storyboard)
+
+  The original project provides the engineering foundation and inspiration for video storyboards and visual evidence retrieval.
+
+  原项目为知音的视频分镜、视觉证据获取及相关功能提供了重要的工程基础与启发。
+
+  Zhiyin builds upon this foundation, with further engineering work focused on audio-first architecture, streaming processing, hybrid ASR, resource management, audio-video coordination, and user experience.
+
+  知音在此基础上，围绕听觉优先架构、流式处理、混合语音识别、资源管理、音视频协同及用户体验进行了进一步的工程研发与优化。
+
+### Local Technologies & Open-source Components / 本地技术与开源组件
+
+| Technology | Role / 用途 |
+| --- | --- |
+| DeepSeek Harness (DSH) | Host application and plugin ecosystem / 宿主应用与插件运行生态 |
+| Cordis | Plugin services and lifecycle management / 插件服务与生命周期管理 |
+| [PyTorch](https://pytorch.org/) | Local deep learning inference framework / 本地深度学习模型推理框架 |
+| [CrispASR](https://github.com/CrispStrobe/CrispASR) | C++-based local speech recognition inference engine / 基于 C++ 的本地语音识别推理引擎 |
+| [FFmpeg](https://ffmpeg.org/) / FFprobe | Media decoding, audio extraction, format conversion, and media metadata analysis / 音视频解码、音频提取、格式转换与媒体元数据分析 |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Online media acquisition / 网络音视频资源获取 |
+| [Python](https://www.python.org/) | Local inference and media processing workflows / 本地推理与音视频处理工作流 |
+
+### AI Models & Cloud Services / 人工智能模型与云服务
+
+| Technology | Role / 用途 |
+| --- | --- |
+| [DeepSeek](https://www.deepseek.com/) | Semantic understanding, reasoning, structured content analysis, and visual understanding / 语义理解、推理、结构化内容分析与视觉理解 |
+| Alibaba Cloud Model Studio (阿里云百炼) | Cloud-based automatic speech recognition and transcription / 云端自动语音识别与转写服务 |
+
+The technologies listed above represent major components and services used in the project's development and testing. Specific model identifiers, dependency versions, configuration requirements, and applicable licenses will be documented alongside future releases.
+
+上述技术为项目开发与测试过程中使用的主要组件及服务。具体模型名称、依赖版本、配置要求及适用的许可协议将在后续版本发布时进一步说明。
+
+References to third-party projects, products, and services are for technical attribution only and do not imply endorsement, sponsorship, or official affiliation.
+
+对第三方项目、产品及服务的引用仅用于技术说明与致谢，不代表相关机构对本项目的认可、赞助或官方合作关系。
+
+We believe that meaningful engineering progress is built upon the accumulated work of many people. We respect the contributions of the open-source community and the intellectual property rights of all original creators.
+
+我们相信，有意义的工程进步建立在众多开发者与研究者长期积累的成果之上。我们尊重开源社区的贡献，也尊重所有原创者的知识产权。
+
+---
+
+## Copyright & Licensing / 版权与许可
+
+**Copyright © 2026 chinjason101-lang.**
+
+All rights reserved with respect to copyrightable original project materials owned by the project author, except where otherwise specified or permitted by applicable law, license terms, or platform terms.
+
+This repository currently serves as the public introduction to Zhiyin · Time to Think.
+
+The public availability of this repository does not, by itself, constitute an open-source software release or grant an additional license to reproduce, modify, or redistribute its original materials.
+
+Third-party software, source code, models, trademarks, and services remain subject to their respective ownership, licenses, and terms of use.
+
+Nothing in this notice restricts rights already granted under applicable third-party licenses.
+
+The licensing terms for future source code releases will be specified separately, in accordance with the applicable upstream licenses and third-party licensing requirements.
+
+**版权所有 © 2026 chinjason101-lang。**
+
+对于项目作者拥有著作权的原创项目材料，保留相关权利，但另有声明或适用法律、许可协议及平台条款允许的情形除外。
+
+本仓库目前用于知音 · Time to Think 项目的公开介绍。
+
+仓库的公开不等同于软件的正式开源发行，也不因此额外授予对原创材料进行复制、修改或再分发的许可。
+
+第三方软件、源代码、模型、商标及服务的相关权利归各自权利人所有，并遵循其对应的许可协议及使用条款。
+
+本声明不限制适用的第三方许可协议已经授予的权利。
+
+未来源代码发行的许可条款将根据适用的上游许可证及第三方许可要求另行明确。
+
+---
+
+<h2 align="center">知音 · Time to Think</h2>
+
+<p align="center">
+  <strong>Technology should serve people, not the other way around.</strong>
+</p>
+
+<p align="center">
+  <strong>技术服务于人，而不是让人服务于效率。</strong>
+</p>
+
+<p align="center">
+  <em>Take back your time.</em>
+</p>
+
+<p align="center">
+  <em>把时间还给自己。</em>
+</p>
