@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/zhiyin-public-preview.png" alt="Zhiyin Public Preview" width="100%">
+</p>
+
 # 知音 · Time to Think
 
 **An audio-first AI assistant for understanding audio and video content.**
