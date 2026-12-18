@@ -33,7 +33,7 @@ Zhiyin's original code is **Source Available** under the **Sustainable Use Licen
 - Direct use of upstream open-source projects (`dsh-video-storyboard`, `CrispASR`, `ggml`, `FireRedASR2-AED`, `FireRedVAD`) under their original Apache-2.0 / MIT licenses.
 
 ### 5. Commercial Licensing Inquiries
-Zhiyin is currently in Public Beta with no commercial sales system yet. If you require a commercial license for OEM embedding, commercial redistribution, or hosted services, please contact: `<PENDING_AUTHOR_CONTACT_EMAIL>` (or open a private inquiry as directed in repository metadata).
+Zhiyin is currently in Public Beta with no commercial sales system yet. If you require a commercial license for OEM embedding, commercial redistribution, or hosted services, please contact: `chinjasonlong@proton.me`.
 
 ---
 
@@ -60,4 +60,4 @@ Zhiyin is currently in Public Beta with no commercial sales system yet. If you r
 - 不限制任何人直接按原始 `Apache-2.0` / `MIT` 协议获取和使用上游开源项目（`dsh-video-storyboard`、`CrispASR`、`ggml`、`FireRedASR2-AED`、`FireRedVAD` 等）。
 
 ### 5. 商业授权联系
-知音当前处于公开 Beta 阶段，短期内不开展商业运营或收费系统。如确有商业分发、商业集成或托管服务授权需求，请联系：`<待作者填写正式联系邮箱>`。
+知音当前处于公开 Beta 阶段，短期内不开展商业运营或收费系统。如确有商业分发、商业集成或托管服务授权需求，请联系：`chinjasonlong@proton.me`。

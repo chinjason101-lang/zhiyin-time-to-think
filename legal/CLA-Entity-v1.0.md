@@ -1,21 +1,18 @@
 <!--
   Harmony Entity Contributor License Agreement (HA-CLA-E) Version 1.0
-  Section 2.3 Option Five.
+  Section 2.3 Option Five (permissive/copyleft/commercial/proprietary outbound licensing
+  while retaining submission-date license availability).
 
-  PENDING AUTHOR CONFIRMATION BEFORE REMOTE PUBLICATION / CLA ASSISTANT ACTIVATION:
-  Replace placeholders marked <PENDING_...> with author-approved final values:
-    - <PENDING_PROJECT_OWNER_NAME>
-    - <PENDING_GOVERNING_LAW>
-    - <PENDING_CONTACT_EMAIL>
+  Project owner, governing law, and contact fields finalized by the author for Zhiyin · Time to Think.
 -->
 
 # Zhiyin · Time to Think — Entity Contributor License Agreement
 
 *Based verbatim on the Harmony Entity Contributor License Agreement (HA-CLA-E), Version 1.0 (July 4, 2011), with Section 2.3 Option Five selected.*
 
-Thank you for your interest in contributing to **Zhiyin · Time to Think** managed by **<PENDING_PROJECT_OWNER_NAME>** (“We” or “Us”).
+Thank you for your interest in contributing to **Zhiyin · Time to Think** managed by **the individual operating the GitHub account chinjason101-lang** (“We” or “Us”).
 
-This contributor agreement (“Agreement”) documents the rights granted by Legal Entities to Us. To execute this Agreement on behalf of a Legal Entity, please have an authorized corporate representative complete and send a signed copy to **`<PENDING_CONTACT_EMAIL>`** (including the list of authorized GitHub accounts or email domains covered by this Entity CLA).
+This contributor agreement (“Agreement”) documents the rights granted by Legal Entities to Us. To execute this Agreement on behalf of a Legal Entity, please have an authorized corporate representative complete and send a signed copy to **`chinjasonlong@proton.me`** (including the list of authorized GitHub accounts or email domains covered by this Entity CLA).
 
 ---
 
@@ -101,7 +98,7 @@ TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT WILL YOU OR WE BE
 
 ### 6.1 Governing Law
 
-This Agreement will be governed by and construed in accordance with the laws of **<PENDING_GOVERNING_LAW>** excluding its conflicts of law provisions. Under certain circumstances, the governing law in this section might be superseded by the United Nations Convention on Contracts for the International Sale of Goods (“UN Convention”) and the parties intend to avoid the application of the UN Convention to this Agreement and, thus, exclude the application of the UN Convention in its entirety to this Agreement.
+This Agreement will be governed by and construed in accordance with the laws of **the People's Republic of China as applicable in mainland China**, excluding its conflicts of law provisions. Under certain circumstances, the governing law in this section might be superseded by the United Nations Convention on Contracts for the International Sale of Goods (“UN Convention”) and the parties intend to avoid the application of the UN Convention to this Agreement and, thus, exclude the application of the UN Convention in its entirety to this Agreement.
 
 ### 6.2 Entire Agreement and Agreement Versions
 

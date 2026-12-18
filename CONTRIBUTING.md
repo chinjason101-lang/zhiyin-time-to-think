@@ -11,17 +11,18 @@ Opening an Issue, reporting a bug, asking a question, or suggesting a feature do
 Because Zhiyin's original code is Source Available (`SUL-1.0`) and the maintainer preserves the right to offer commercial licenses or standalone commercial editions in the future, **all substantive code, test, script, and documentation Pull Requests require a signed CLA before merging**:
 
 - **Individual Contributors**: Sign the [Harmony Individual CLA v1.0 (Option Five)](./legal/CLA-Individual-v1.0.md) electronically via **CLA Assistant** when prompted on your PR.
-- **Corporate / Employer-Owned Contributions**: If your employer holds rights to your work, either obtain explicit written employer permission or have an authorized representative execute the [Harmony Entity CLA v1.0 (Option Five)](./legal/CLA-Entity-v1.0.md).
+- **Corporate / Employer-Owned Contributions**: If your employer holds rights to your work, either obtain explicit written employer permission or have an authorized representative execute the [Harmony Entity CLA v1.0 (Option Five)](./legal/CLA-Entity-v1.0.md) and send the signed copy to `chinjasonlong@proton.me`.
 - **Trivial typo fixes**: If you prefer not to sign a CLA for a single-word typo fix, please report it in an Issue and the maintainer will apply the fix directly.
 
 ### Key Rights & Boundaries
 - **You keep your copyright**: Our CLA is a non-exclusive license grant, **not** a copyright assignment.
 - **Voluntary & uncompensated**: Ordinary community contributions are voluntary and do not automatically create any right to wages, royalties, equity, or revenue sharing.
 - **Submission-date protection (Harmony Option Five)**: While the maintainer may sublicense contributions under commercial or proprietary terms, the maintainer also agrees to continue licensing incorporated contributions under the repository's submission-date license (`SUL-1.0`).
+- **Separate from review**: Signing a CLA does **not** equate to code quality approval or acceptance of a Pull Request.
 
 ## 3. Third-Party Code & Employer Authorization (`[NONOWNER_INSTRUCTIONS]`)
 
-Signing a CLA does **not** replace provenance review:
+Signing a CLA does **not** replace code quality review or provenance review:
 1. Do **not** copy or vendor third-party code without declaring its exact source URL, copyright holder, and license in your PR description.
 2. Never introduce copyleft (`GPL`, `AGPL`, `LGPL` statically linked) or commercially restricted libraries into Zhiyin's core plugin or native ASR build (in particular, do not enable `espeak-ng` or `fdk-aac`).
 3. Confirm that submitting the PR does not violate any agreement with your employer or any third party.
