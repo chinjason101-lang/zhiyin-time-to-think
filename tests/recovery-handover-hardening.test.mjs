@@ -1161,3 +1161,111 @@ test('HF2-3: run-tests.ps1 propagates -PwshPath to all three PWSH env vars and d
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('HF3-1: standalone resume command matching prevents local-switch substring from masking missing cloud resume (single & multi-task)', () => {
+  const cmd = 'powershell -ExecutionPolicy Bypass -File "C:\\plugin\\scripts\\recover-task.ps1" -DshHome "C:\\dsh-home" -Status';
+  const taskId = 'a'.repeat(64);
+  const taskId2 = 'b'.repeat(64);
+
+  // 1. LOCAL_ONLY_FALLBACK must be true (local-switch command contains cloud-resume substring, must NOT mask missing cloud resume!)
+  const localOnlyReply = `请运行 \`${cmd}\`（仅只读查看，Agent 可代查只读状态；实际费用核销必须由您核对账单后亲自确认），然后发「改用本地继续视频任务 ${taskId}」。`;
+  const fbLocalOnly = missingRecoveryReferenceNotice({ assistantText: localOnlyReply, recoverStatusCmd: cmd, taskId, localAsrReady: true });
+  assert.ok(fbLocalOnly, 'LOCAL_ONLY_FALLBACK must trigger when only local-switch command is provided');
+  assert.ok(fbLocalOnly.includes(`继续视频任务 ${taskId}`), 'Fallback must supply missing cloud resume command');
+  assert.ok(fbLocalOnly.includes(`改用本地继续视频任务 ${taskId}`), 'Fallback must preserve local-switch command');
+  // Even when localAsrReady=false, local-switch text alone must not satisfy cloud resume command requirement
+  const fbLocalOnlyNoLocalAsr = missingRecoveryReferenceNotice({ assistantText: localOnlyReply, recoverStatusCmd: cmd, taskId, localAsrReady: false });
+  assert.ok(fbLocalOnlyNoLocalAsr, 'LOCAL_ONLY_FALLBACK must still trigger when localAsrReady=false and cloud resume is missing');
+
+  // 2. CLOUD_ONLY_FALLBACK must be true when localAsrReady=true, and false when localAsrReady=false
+  const cloudOnlyReply = `请运行 \`${cmd}\`（仅只读查看，Agent 可代查只读状态；实际费用核销必须由您核对账单后亲自确认），然后发「继续视频任务 ${taskId}」。`;
+  const fbCloudOnly = missingRecoveryReferenceNotice({ assistantText: cloudOnlyReply, recoverStatusCmd: cmd, taskId, localAsrReady: true });
+  assert.ok(fbCloudOnly, 'CLOUD_ONLY_FALLBACK must trigger when localAsrReady=true and local-switch command is missing');
+  assert.ok(fbCloudOnly.includes(`改用本地继续视频任务 ${taskId}`));
+  assert.equal(missingRecoveryReferenceNotice({ assistantText: cloudOnlyReply, recoverStatusCmd: cmd, taskId, localAsrReady: false }), null);
+
+  // 3. BOTH_FALLBACK must be false when both standalone commands, exact status command, and auth boundary are present
+  const bothReply = `请运行 \`${cmd}\`（仅只读查看，Agent 可代查只读状态；实际费用核销必须由您核对账单后亲自确认），完成后发「继续视频任务 ${taskId}」或「改用本地继续视频任务 ${taskId}」。`;
+  assert.equal(missingRecoveryReferenceNotice({ assistantText: bothReply, recoverStatusCmd: cmd, taskId, localAsrReady: true }), null);
+
+  // 4. Multi-task branch homologous check: only mentioning local-switch format must NOT mask missing cloud resume format
+  const multiLocalOnlyFormat = `当前存在多个暂停任务，请明确指定任务 ID：\n- ${taskId}\n- ${taskId2}\n可先运行 \`${cmd}\`（只读查看，实际费用核销须由您亲自确认），选定后发送「改用本地继续视频任务 <完整64位任务ID>」。`;
+  const fbMultiLocalOnly = missingRecoveryReferenceNotice({ assistantText: multiLocalOnlyFormat, recoverStatusCmd: cmd, taskId: '', ambiguousTaskIds: [taskId, taskId2], localAsrReady: true });
+  assert.ok(fbMultiLocalOnly, 'Multi-task fallback must trigger when only local-switch format is mentioned without standalone cloud resume format');
+  assert.ok(fbMultiLocalOnly.includes('`继续视频任务 <完整64位任务ID>`'));
+
+  // Multi-task neutral complete reply with both formats -> zero redundant notice
+  const multiBothFormats = `当前存在多个暂停任务，请明确指定任务 ID：\n- ${taskId}\n- ${taskId2}\n可先运行 \`${cmd}\`（只读查看，实际费用核销须由您亲自确认），选定后发送「继续视频任务 <完整64位任务ID>」或「改用本地继续视频任务 <完整64位任务ID>」。`;
+  assert.equal(missingRecoveryReferenceNotice({ assistantText: multiBothFormats, recoverStatusCmd: cmd, taskId: '', ambiguousTaskIds: [taskId, taskId2], localAsrReady: true }), null);
+});
+
+test('HF3-2: user explicit task ID in current turn takes priority over conflicting video_status tool arg, rejects invalid user ID without fallback, and refuses auto-pick on multi-ID user messages', async () => {
+  const fx = await createHostFixture({ localReady: true });
+  let host;
+  try {
+    host = await fx.boot();
+    const recoverScript = join(repoRoot, 'plugin', 'scripts', 'recover-task.ps1');
+    const expectedCmd = `powershell -ExecutionPolicy Bypass -File "${recoverScript}" -DshHome "${fx.homeDir}" -Status`;
+
+    // Seed single paused task t1 first to verify single-task edge cases
+    const t1 = fx.seedPausedCloudTask(fx.sessionA, host.ctx, { videoId: 'VID_HF3_01' });
+
+    // 1. Single paused task, user explicitly specifies an invalid/nonexistent ID while tool arg tries to pass valid t1
+    // -> User's explicit ID MUST win and fail eligibility check; MUST NOT fall back to t1!
+    const invalidUserVsValidArg = await host.runStatusTurn(fx.sessionA, {
+      userText: `请检查任务 ${'e'.repeat(64)} 的状态`,
+      statusArgs: { taskId: t1.taskId },
+      assistantReplyText: `指定任务不属于当前会话或不可恢复；可运行 \`${expectedCmd}\`（只读查看，实际费用核销须由您亲自确认）。`,
+    });
+    assert.equal(invalidUserVsValidArg.statusData.recovery.selectionMode, 'explicit-not-eligible');
+    assert.equal(invalidUserVsValidArg.statusData.recovery.targetTaskId, undefined, 'Must NOT fall back to tool arg or single paused task when user specified ineligible ID');
+    assert.equal(invalidUserVsValidArg.statusData.recovery.resumeCommand, undefined);
+
+    // 2. Single paused task, user message mentions TWO 64-char IDs (ambiguous user intent), even if tool arg passes t1 -> MUST NOT auto-pick
+    const multiIdSingleTask = await host.runStatusTurn(fx.sessionA, {
+      userText: `帮我对比任务 ${t1.taskId} 和 ${'d'.repeat(64)} 的恢复状态`,
+      statusArgs: { taskId: t1.taskId },
+      assistantReplyText: `您提到了多个任务 ID，请明确指定单个任务；可运行 \`${expectedCmd}\`（只读查看，实际费用核销须由您亲自确认）。`,
+    });
+    assert.equal(multiIdSingleTask.statusData.recovery.selectionMode, 'ambiguous');
+    assert.equal(multiIdSingleTask.statusData.recovery.targetTaskId, undefined, 'Must NOT auto-pick even when only 1 paused task exists if user message contains multiple IDs');
+
+    // Seed second paused task t2 in Session A
+    const t2 = fx.seedPausedCloudTask(fx.sessionA, host.ctx, { videoId: 'VID_HF3_02' });
+
+    // 3. Conflict: user message explicitly specifies t2, while video_status tool arg passes conflicting t1 -> MUST use t2!
+    const conflictRun = await host.runStatusTurn(fx.sessionA, {
+      userText: `我要看任务 ${t2.taskId} 的恢复命令`,
+      statusArgs: { taskId: t1.taskId },
+      assistantReplyText: `请运行 \`${expectedCmd}\`（只读查看，实际费用核销须由您亲自确认），再发「继续视频任务 ${t2.taskId}」或「改用本地继续视频任务 ${t2.taskId}」。`,
+    });
+    assert.equal(conflictRun.statusData.recovery.selectionMode, 'explicit');
+    assert.equal(conflictRun.statusData.recovery.targetTaskId, t2.taskId, 'User explicit task ID in current message MUST override conflicting tool arg');
+    assert.equal(conflictRun.statusData.recovery.resumeCommand, `继续视频任务 ${t2.taskId}`);
+    assert.equal(conflictRun.statusData.recovery.switchLocalCommand, `改用本地继续视频任务 ${t2.taskId}`);
+
+    // 4. User message specifies NO 64-char ID, tool arg passes valid t2 -> retains reasonable tool arg handling
+    const toolArgFallbackRun = await host.runStatusTurn(fx.sessionA, {
+      userText: '帮我看一下刚才那个第二个任务的状态',
+      statusArgs: { taskId: t2.taskId },
+      assistantReplyText: `请运行 \`${expectedCmd}\`（只读查看，实际费用核销须由您亲自确认），再发「继续视频任务 ${t2.taskId}」或「改用本地继续视频任务 ${t2.taskId}」。`,
+    });
+    assert.equal(toolArgFallbackRun.statusData.recovery.selectionMode, 'explicit');
+    assert.equal(toolArgFallbackRun.statusData.recovery.targetTaskId, t2.taskId);
+
+    // 5. Multi-paused tasks: user message mentions BOTH t1 and t2 while tool arg tries to pick t1 -> MUST refuse auto-pick!
+    const multiIdMultiTask = await host.runStatusTurn(fx.sessionA, {
+      userText: `查下 ${t1.taskId} 和 ${t2.taskId} 哪个能继续`,
+      statusArgs: { taskId: t1.taskId },
+      assistantReplyText: `当前有多个暂停任务（${t1.taskId} 与 ${t2.taskId}），请明确指定单个任务 ID；可先运行 \`${expectedCmd}\`（只读查看，实际费用核销须由您亲自确认），选定后发「继续视频任务 <完整64位任务ID>」或「改用本地继续视频任务 <完整64位任务ID>」。`,
+    });
+    assert.equal(multiIdMultiTask.statusData.recovery.selectionMode, 'ambiguous');
+    assert.equal(multiIdMultiTask.statusData.recovery.targetTaskId, undefined, 'Tool arg must NOT override multi-ID ambiguity in user message');
+    assert.equal(multiIdMultiTask.statusData.recovery.resumeCommand, undefined);
+    assert.equal(multiIdMultiTask.statusData.recovery.switchLocalCommand, undefined);
+  } finally {
+    await host?.dispose();
+    host?.restoreEnv();
+    fx.cleanup();
+  }
+});

@@ -318,8 +318,8 @@ export async function apply(ctx,config={}) {
       try{policy=await operatorConfig();}catch{/* No claim when release policy is unreadable. */}
       return describeAsrCapability({settings,settingsRoot,config:policy,dataRoot,localAsr:runtimeCfg.localAsr,pwshAvailable:settings.pwshAvailable});
     }
-    function extractTurnSpecifiedTaskId(session){
-      if(!session?.snapshotEvents)return undefined;
+    function extractTurnSpecifiedTaskIds(session){
+      if(!session?.snapshotEvents)return [];
       const events=session.snapshotEvents(Math.max(0,session.inheritedEventCount??0));
       let lastTurnIdx=-1;
       for(let i=events.length-1;i>=0;i--){
@@ -334,7 +334,7 @@ export async function apply(ctx,config={}) {
           for(const m of block.text.matchAll(/\b([0-9a-f]{64})\b/gi))ids.add(m[1].toLowerCase());
         }
       }
-      return ids.size===1?[...ids][0]:undefined;
+      return [...ids];
     }
     async function listStatus(agent,options){
       const scope=agent&&await authority.identify(agent.session);
@@ -374,10 +374,14 @@ export async function apply(ctx,config={}) {
             completedWindows:t.transcription?.providerCompletedWindows??0,
             reservedWindows:t.transcription?.reservedWindows??0,
           }));
+          const turnUserIds=extractTurnSpecifiedTaskIds(agent.session);
           const rawArgTaskId=typeof options?.taskId==='string'&&options.taskId.trim()?options.taskId.trim():undefined;
-          const explicitTaskId=rawArgTaskId!==undefined
-            ? (/^[0-9a-f]{64}$/i.test(rawArgTaskId)?rawArgTaskId.toLowerCase():'__invalid__')
-            : extractTurnSpecifiedTaskId(agent.session);
+          const userAmbiguousIds=turnUserIds.length>1;
+          const explicitTaskId=turnUserIds.length===1
+            ? turnUserIds[0]
+            : (!userAmbiguousIds && rawArgTaskId!==undefined
+              ? (/^[0-9a-f]{64}$/i.test(rawArgTaskId)?rawArgTaskId.toLowerCase():'__invalid__')
+              : undefined);
           const matchedExplicit=explicitTaskId&&explicitTaskId!=='__invalid__'
             ? pausedTasks.find(t=>t.id===explicitTaskId)
             : undefined;
@@ -385,7 +389,11 @@ export async function apply(ctx,config={}) {
           let ambiguousTaskIds=[];
           let selectionMode='none';
           let selectionGuidance;
-          if(explicitTaskId){
+          if(userAmbiguousIds){
+            selectionMode='ambiguous';
+            if(pausedTasks.length>1)ambiguousTaskIds=pausedTasks.map(t=>t.id);
+            selectionGuidance=`当前用户消息包含多个任务 ID，无法确定唯一目标，程序未自动选择任一任务。请由用户明确指定单个完整 64 位任务 ID 后再使用「继续视频任务 <完整64位任务ID>」${runtimeCfg.localAsr.ready?'或「改用本地继续视频任务 <完整64位任务ID>」':''}。`;
+          }else if(explicitTaskId){
             if(matchedExplicit){
               selectionMode='explicit';
               targetTaskId=matchedExplicit.id;

@@ -128,10 +128,13 @@ export function missingRecoveryReferenceNotice({
   );
   const hasAuthBoundary = hasReadOnlyScope && hasUserReconcileBoundary;
 
+  const stripSwitchLocalPrefix = value => value.replace(/(?:改用|切换(?:到|为)?)\s*本地(?:\s*ASR)?\s*继续视频任务/giu, '');
+  const textWithoutLocalSwitch = stripSwitchLocalPrefix(text);
+
   if (resolvedTaskId) {
     const resumeCmd = `继续视频任务 ${resolvedTaskId}`;
     const switchLocalCmd = `改用本地继续视频任务 ${resolvedTaskId}`;
-    const hasResumeCmd = text.includes(resumeCmd);
+    const hasResumeCmd = textWithoutLocalSwitch.includes(resumeCmd);
     const hasSwitchLocalCmd = !localAsrReady || text.includes(switchLocalCmd);
     if (hasCmd && hasResumeCmd && hasSwitchLocalCmd && hasAuthBoundary) return null;
     const lines = [
@@ -149,9 +152,9 @@ export function missingRecoveryReferenceNotice({
   if (candidates.length > 1) {
     const hasAllCandidates = candidates.every(id => text.includes(id));
     const hasSelectionPrompt = /(?:多个|选择|指定|确认.{0,6}(?:哪|任务))/.test(text);
-    const hasResumeFormat = /继续视频任务/.test(text);
+    const hasResumeFormat = /继续视频任务/.test(textWithoutLocalSwitch);
     const hasSwitchLocalFormat = !localAsrReady || /改用本地继续视频任务/.test(text);
-    const resumePickedCount = candidates.filter(id => text.includes(`继续视频任务 ${id}`)).length;
+    const resumePickedCount = candidates.filter(id => textWithoutLocalSwitch.includes(`继续视频任务 ${id}`)).length;
     const localPickedCount = candidates.filter(id => text.includes(`改用本地继续视频任务 ${id}`)).length;
     const autoPickedSubset = (resumePickedCount > 0 && resumePickedCount < candidates.length) ||
       (localPickedCount > 0 && localPickedCount < candidates.length);
