@@ -31,18 +31,31 @@ Local ASR assets live outside the plugin version directory so plugin upgrades ne
     └── Scripts\python.exe      # Isolated Python 3.12 venv (CPU torch==2.10.0, torchaudio, kaldiio, sentencepiece, gguf)
 ```
 
-## Option A: One-Command Guided Bootstrap (Recommended)
+## Option A: Guided One-Command Bootstrap (Avoid Duplicate ZIP Downloads)
 
-`scripts/setup-local-asr.ps1` auto-discovers your `DSH_HOME`, checks free disk space, verifies every SHA-256 hash against `plugin/audio/gateway/model-verification.json`, and is resumable if interrupted:
+`scripts/setup-local-asr.ps1` auto-discovers your `DSH_HOME`, checks free disk space, verifies every SHA-256 hash against `plugin/audio/gateway/model-verification.json`, and is resumable if interrupted. Choose the command matching whether you already downloaded the official Release ZIP:
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -All
-```
+1. **Already downloaded & verified `zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip`** *(reuses your local ZIP via `-NativeZip` without re-downloading)*:
+   ```powershell
+   Get-FileHash .\zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip -Algorithm SHA256
+   Get-Content .\SHA256SUMS.txt
+   powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -All -NativeZip ".\zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip"
+   ```
+2. **Have NOT downloaded the Release ZIP yet** *(uses built-in GitHub Release download + `SHA256SUMS.txt` verification; takes effect after official Release publication)*:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -All
+   ```
 
-Users in mainland China can point Hugging Face downloads to a mirror:
+Users in mainland China can add `-HfEndpoint "https://hf-mirror.com"` to either command (and pass `-DshHome "<chosen>"` if multiple `DSH_HOME` directories exist):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -All -HfEndpoint "https://hf-mirror.com"
+```
+
+After setup finishes, always run the built-in offline integrity check and confirm `"ready": true`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -VerifyOnly
 ```
 
 ## Option B: Step-by-Step / Offline Control

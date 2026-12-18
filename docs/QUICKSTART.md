@@ -19,13 +19,31 @@ This guide walks you through installing and configuring **Zhiyin · Time to Thin
 
 > **What if PowerShell 7 is missing?** Zhiyin still loads safely without crashing (`pwshAvailable: false`), but DPAPI-protected Cloud ASR credentials, optional site cookies, and the settings GUI require `pwsh.exe`.
 >
-> **Already have portable FFmpeg / yt-dlp outside `PATH`?** You do not need to reinstall them—simply point `<DSH_HOME>\video-v2\config.json` `bins` to their paths (see Step 6).
+> **Do I need Git?** Git is only required if you clone the repository with `git clone` below (or later install Optional Local ASR). Downloading the official source ZIP does **not** require Git.
+>
+> **Already have portable FFmpeg / yt-dlp outside `PATH`?** You do not need to reinstall them—simply point `<DSH_HOME>\video-v2\config.json` `bins` to their paths (see Step 7).
 
 ---
 
-## Step 2: Check Your Environment (Auto-Discovers `DSH_HOME`)
+## Step 2: Obtain Official Source Code / 获取完整官方源码
 
-All scripts automatically discover your DSH NEXT data directory (`DSH_HOME`) from `$env:DSH_HOME`, `%APPDATA%\DSH NEXT\home\desktop-next-location.json`, `~/.dsh`, and standard Windows locations. Only pass `-DshHome "<path>"` if multiple DSH installations are detected.
+Acquire the full official repository before running `scripts/doctor.ps1` (which lives in `scripts/`, not inside `plugin/`).
+
+> **Pre-release Notice / 预发布说明**: Remote GitHub tag `v1.0.0-beta.1` and Release ZIP downloads take effect only after official publication and are **not** claimed as remote-verified prior to release.
+
+- **Option A — Clone pinned version with Git (`git clone`)**:
+  ```powershell
+  git clone --branch v1.0.0-beta.1 --depth 1 https://github.com/chinjason101-lang/zhiyin-time-to-think.git "$env:LOCALAPPDATA\Zhiyin-Source"
+  cd "$env:LOCALAPPDATA\Zhiyin-Source"
+  ```
+- **Option B — Source ZIP download (no Git required)**:
+  Download the official `v1.0.0-beta.1` source ZIP from `https://github.com/chinjason101-lang/zhiyin-time-to-think` (Release / Tag page after publication), extract it to a clean folder outside `DSH_HOME`, and `cd` into the extracted repository root.
+
+---
+
+## Step 3: Check Your Environment (Auto-Discovers `DSH_HOME`)
+
+All scripts automatically discover your DSH NEXT data directory (`DSH_HOME`) from `$env:DSH_HOME`, `%APPDATA%\DSH NEXT\home\desktop-next-location.json`, `~/.dsh`, and standard Windows locations. Only pass `-DshHome "<path>"` if multiple DSH installations are detected. This diagnostic runs locally with **no paid model calls**:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
@@ -33,7 +51,7 @@ powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
 
 ---
 
-## Step 3: Install Persistently into DSH NEXT Desktop
+## Step 4: Install Persistently into DSH NEXT Desktop
 
 ### Option A: Official Script Installer (Recommended for External Agents & CLI)
 
@@ -51,27 +69,27 @@ What the installer does:
 
 ### Option B: DSH Native `install_bundle` (Directly Inside DSH NEXT)
 
-Because `plugin/` declares `"dsh": { "bundle": { "patch": "./cordis.patch.yml", "platforms": ["win32"] } }` and ships its own complete mixed-license notices plus self-contained maintenance scripts (`plugin/scripts/open-settings.ps1` and `plugin/scripts/recover-task.ps1`), DSH NEXT's native `install_bundle` can install `plugin/` directly (either from a local clone's absolute `plugin/` directory or, after publication, from `github:chinjason101-lang/zhiyin-time-to-think#v1.0.0-beta.1&path:plugin`), followed by a DSH restart. After native installation, run settings or recovery directly from `<DSH_HOME>\profiles\desktop\node_modules\dsh-video-v2\scripts\` without needing the Git repository.
+Because `plugin/` declares `"dsh": { "bundle": { "patch": "./cordis.patch.yml", "platforms": ["win32"] } }` and ships its own complete mixed-license notices plus self-contained maintenance scripts (`plugin/scripts/open-settings.ps1` and `plugin/scripts/recover-task.ps1`), DSH NEXT's native `install_bundle` can install `plugin/` directly (using the verified local `<repo>\plugin` path, or after official publication `github:chinjason101-lang/zhiyin-time-to-think#v1.0.0-beta.1&path:plugin`—never bypassing Step 3 `doctor.ps1` checks for RC builds or multiple `DSH_HOME` directories), followed by a DSH restart and Step 5 `doctor.ps1` live-load verification. After native installation, run settings or recovery directly from `<DSH_HOME>\profiles\desktop\node_modules\dsh-video-v2\scripts\` without needing the Git repository.
 
 > **Upgrading from an internal `1.0.0-rc.*` build?** Because SemVer 2.0.0 sorts `1.0.0-beta.1` lower than `1.0.0-rc.13.7`, the scripts refuse to overwrite an existing `1.0.0-rc.*` installation by default. Pass `-AllowRcMigration` to `scripts/upgrade.ps1` only if you intentionally want to migrate.
 
 ---
 
-## Step 4: Verify Real Host Loading
+## Step 5: Verify Real Host Loading
 
-Start **DSH NEXT Desktop**, wait ~5 seconds, and run:
+Start **DSH NEXT Desktop**, wait ~5 seconds, and run (pure local check, no paid model calls):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
 ```
 
-Confirm **Live Host Load** prints `VERIFIED (v1.0.0-beta.1, 9/9 tools, ...)`. `doctor.ps1` checks that `runtime.json` belongs to a live DSH host process (guarding against stale files and Windows PID reuse) and matches the installed plugin version and path.
+Confirm **Live Host Load** prints `VERIFIED (v1.0.0-beta.1, 9/9 tools, ...)`. `doctor.ps1` checks that `runtime.json` belongs to a live DSH host process (guarding against stale files and Windows PID reuse) and matches the installed plugin version and path. *(If you also run an optional chat smoke check such as `video_help` or `video_status` inside DSH NEXT, it incurs no ASR transcription cost, though it may use your selected chat LLM's token quota.)*
 
 ---
 
-## Step 5: Configure Cloud ASR & Daily Budget / 配置云端 ASR 与每日预算
+## Step 6: Configure Cloud ASR & Daily Budget / 配置云端 ASR 与每日预算
 
-> **Vendor-Neutral Positioning / 云端 ASR 开放定位**: Zhiyin uses **Cloud ASR** as its default transcription capability and is **not** locked to any single cloud vendor long-term. In `v1.0.0-beta.1`, the currently supported and recommended Cloud ASR provider is **Alibaba Cloud Bailian (Beijing / 阿里云百炼北京)** because it is thoroughly verified, reliable, and low-cost (`qwen-audio-3.1-asr-flash`). Offline **Local ASR** remains an independent optional path.
+> **Vendor-Neutral Positioning / 云端 ASR 开放定位**: Zhiyin uses **Cloud ASR** by default (ready to use once you configure valid credentials and a daily budget) and is **not** locked to any single cloud vendor long-term. In `v1.0.0-beta.1`, the currently supported and recommended Cloud ASR provider is **Alibaba Cloud Bailian (Beijing / 阿里云百炼北京)** because it is thoroughly verified, reliable, and low-cost (`qwen-audio-3.1-asr-flash`). Offline **Local ASR** remains an independent optional path.
 
 Open the local WPF settings panel (defaults to Simplified Chinese; click **EN / 中文** in the top-right corner to switch and remember your preference):
 
@@ -99,7 +117,7 @@ powershell -ExecutionPolicy Bypass -File scripts/open-settings.ps1
 
 ---
 
-## Step 6: Optional Network & Tool Configuration (`config.json`)
+## Step 7: Optional Network & Tool Configuration (`config.json`)
 
 By default, Zhiyin connects **directly** over HTTPS (with IPv4/IPv6 SSRF protection and DNS pinning). If you need a local loopback HTTP CONNECT proxy—for example, to reach YouTube from restricted networks, **or if your Windows machine runs a TUN/Fake-IP proxy (such as Clash Verge / Mihomo assigning `198.18.0.0/15` synthetic IPs, which direct-mode SSRF defense intentionally blocks with `site-metadata-dns-policy-denied`)**—or want to point to portable binaries outside `PATH`, create `<DSH_HOME>\video-v2\config.json`:
 
@@ -119,7 +137,7 @@ By default, Zhiyin connects **directly** over HTTPS (with IPv4/IPv6 SSRF protect
 
 ---
 
-## Step 7: Customize Report Template & Start Using Zhiyin / 自定义报告模板与开始使用
+## Step 8: Customize Report Template & Start Using Zhiyin / 自定义报告模板与开始使用
 
 - **Report Template (Optional) / 报告模板（可选）**：
   - Zhiyin ships with a clean, reading-first default Markdown report template (timestamps are omitted in body prose unless your custom template or current question explicitly asks for them, while the underlying L0 timeline remains intact).

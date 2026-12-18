@@ -29,7 +29,7 @@
 
 ## 为什么做知音？
 
-传统视频理解方案往往在尚未定位重点前就对整条视频大量抽帧，消耗巨量多模态 Token，既昂贵又容易遗漏口播细节。
+常见视频理解流程往往在尚未定位重点前就对整条视频密集抽帧，既容易增加不必要的多模态 Token 开销，也可能遗漏口播细节。
 
 **知音 · Time to Think**（插件包名：`dsh-video-v2`，公开 Beta：`v1.0.0-beta.1`）面向 **DSH NEXT Desktop（Windows x64）**，坚持 **“音频优先、按需看图、证据可溯源”**：
 
@@ -47,7 +47,7 @@
 | :--- | :--- |
 | **适配宿主** | DSH NEXT Desktop（**已在 `2.0.24-next` 验证**；尚未验证的未来宿主版本不做兼容性承诺） |
 | **操作系统** | Windows x64 |
-| **默认语音转写** | **云端 ASR 开箱可用**（当前已支持并推荐**阿里云百炼北京**，用户自行配置 API Key 与每日预算；知音不与单一云服务商长期绑定） |
+| **默认语音转写** | **默认采用云端 ASR**，用户配置有效凭据与每日预算后即可使用（当前已支持并推荐**阿里云百炼北京**；知音不与单一云服务商长期绑定） |
 | **本地离线转写** | **独立可选增强**（CrispASR + FireRedASR2-AED FP32 + FireRedVAD；需约 9 GiB 可用物理内存及用户自行下载 Apache-2.0 权重） |
 | **支持媒体源** | 显式授权的本地音视频（≤ 1 GiB）、**B 站（Bilibili）**、**YouTube**（**默认匿名访问，无需 Cookie**；Cookie 仅作必要时手动导入的高级选项，绝不自动读取浏览器 Cookie）。*抖音默认关闭（实验性，不纳入首发支持范围）。* |
 | **网络模式** | 默认**公网直连**（无需 7897 代理端口）；支持在 `config.json` 中可选开启本机回环代理 |
@@ -82,23 +82,31 @@
    - **FFmpeg / FFprobe**：`winget install Gyan.FFmpeg`
    - **yt-dlp**：`winget install yt-dlp.yt-dlp`
    - **PowerShell 7（`pwsh.exe`）**：`winget install Microsoft.PowerShell`（用于 DPAPI 加密保存云端 ASR 凭据与本机设置面板；缺失时插件安全降级不崩溃）
-2. **运行环境自检**：
+   - *（说明：**Git** 仅在使用下方 `git clone` 获取源码或安装可选本地 ASR 时需要；采用源码 ZIP 下载方式无需安装 Git。）*
+2. **获取完整官方源码并进入仓库根目录** *（远端 `v1.0.0-beta.1` 标签与 Release 压缩包在正式发布后生效；正式发布前不宣称远端安装已完成验收）*：
+   - **使用 Git 克隆固定版本**：
+     ```powershell
+     git clone --branch v1.0.0-beta.1 --depth 1 https://github.com/chinjason101-lang/zhiyin-time-to-think.git "$env:LOCALAPPDATA\Zhiyin-Source"
+     cd "$env:LOCALAPPDATA\Zhiyin-Source"
+     ```
+   - **不使用 Git（下载源码 ZIP）**：从官方 GitHub 仓库的 `v1.0.0-beta.1` Release / Tag 页面下载源码 ZIP，解压到 `DSH_HOME` 之外的干净目录，并在终端 `cd` 进入解压后的仓库根目录。
+3. **运行本机环境自检**（纯本机只读诊断，无需付费模型调用）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
    ```
-3. **持久安装插件**（安装前请先完全退出 DSH NEXT Desktop；自动调用 DSH 官方 bundle 注册与事务回滚；也可通过 DSH 原生 `install_bundle` 直接安装自包含完整授权文件的 `plugin/` 目录）：
+4. **持久安装插件**（安装前请先完全退出 DSH NEXT Desktop；自动调用 DSH 官方 bundle 注册与事务回滚；也可在完成 `doctor.ps1` 检查后，通过 DSH 原生 `install_bundle` 安装自包含完整授权文件的 `plugin/` 目录）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/install.ps1
    ```
-4. **启动 DSH NEXT Desktop 并校验真实加载**：
+5. **启动 DSH NEXT Desktop 并校验真实加载**：
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
    ```
-5. **打开本机设置面板**（默认中文，右上角可切换英文并自动记住选择；支持配置云端 ASR 凭据、每日预算与自定义 Markdown 报告模板），原生 `install_bundle` 安装后可直接运行 `<DSH_HOME>\profiles\desktop\node_modules\dsh-video-v2\scripts\open-settings.ps1`：
+6. **打开本机设置面板**（默认中文，右上角可切换英文并自动记住选择；支持配置云端 ASR 凭据、每日预算与自定义 Markdown 报告模板），原生 `install_bundle` 安装后可直接运行 `<DSH_HOME>\profiles\desktop\node_modules\dsh-video-v2\scripts\open-settings.ps1`：
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/open-settings.ps1
    ```
-6. **开始使用**：在任意普通工作区会话发送 B 站 / YouTube 链接（默认匿名访问，无需 Cookie），或通过设置面板授权本地音视频（生成 `dsh-video-local:<uuid>`）即可开始分析。
+7. **开始使用**：在任意普通工作区会话发送 B 站 / YouTube 链接（默认匿名访问，无需 Cookie），或通过设置面板授权本地音视频（生成 `dsh-video-local:<uuid>`）即可开始分析。
 
 升级与卸载：
 - 升级：`powershell -ExecutionPolicy Bypass -File scripts/upgrade.ps1`

@@ -26,7 +26,7 @@
 
 ## Why Zhiyin?
 
-Most video-AI workflows burn thousands of multimodal tokens sampling blind screenshots across an entire video before knowing where the key points even happen.
+Most video-AI workflows sample screenshots densely across an entire video before locating key segments, which increases multimodal token usage and can still miss spoken details.
 
 **Zhiyin · Time to Think** (`dsh-video-v2`) takes an **audio-first, visual-on-demand** architecture:
 
@@ -44,7 +44,7 @@ Most video-AI workflows burn thousands of multimodal tokens sampling blind scree
 | :--- | :--- |
 | **Target Host** | DSH NEXT Desktop (**verified on `2.0.24-next`**; unverified future versions are not guaranteed) |
 | **Operating System** | Windows x64 |
-| **Default ASR Mode** | **Cloud ASR out of the box** (current recommended provider: **Alibaba Cloud Bailian Beijing** + user-configured daily budget; not vendor-locked in product positioning) |
+| **Default ASR Mode** | **Cloud ASR by default** — ready to use once the user configures valid credentials and a daily budget (currently supported & recommended provider: **Alibaba Cloud Bailian Beijing**; not vendor-locked in product positioning) |
 | **Optional Offline ASR** | **Local CrispASR + FireRedASR2-AED FP32 + FireRedVAD** (optional add-on; requires ~9 GiB free physical RAM and user-fetched Apache-2.0 weights) |
 | **Supported Sources** | Authorized local media (`<= 1 GiB`), **Bilibili**, **YouTube** (**anonymous access by default**, no cookie required; optional advanced per-site Netscape cookie import, never auto-reads browser cookies). *Douyin is disabled by default (experimental).* |
 | **Network** | Direct HTTPS by default (no port `7897` proxy required); optional loopback HTTP CONNECT proxy configurable |
@@ -77,23 +77,31 @@ Full step-by-step guide (including Alibaba Cloud Bailian API Key, Beijing worksp
    - **FFmpeg & FFprobe** (`winget install Gyan.FFmpeg`)
    - **yt-dlp** (`winget install yt-dlp.yt-dlp`)
    - **PowerShell 7 (`pwsh.exe`)** (`winget install Microsoft.PowerShell`) — required for DPAPI Cloud ASR credential storage & local settings panel (plugin degrades safely without crashing if absent)
-2. **Run environment check**:
+   - *(Optional: **Git** is only required if you clone with `git clone` below or later install Optional Local ASR; ZIP download does not require Git.)*
+2. **Obtain the official repository source and enter its directory** *(remote tag `v1.0.0-beta.1` and Release ZIP take effect after official publication; remote installation has not yet been live-verified prior to release)*:
+   - **With Git**:
+     ```powershell
+     git clone --branch v1.0.0-beta.1 --depth 1 https://github.com/chinjason101-lang/zhiyin-time-to-think.git "$env:LOCALAPPDATA\Zhiyin-Source"
+     cd "$env:LOCALAPPDATA\Zhiyin-Source"
+     ```
+   - **Without Git (Source ZIP)**: Download the `v1.0.0-beta.1` source ZIP from the official GitHub Release/Tag page, extract it to a clean folder outside `DSH_HOME`, and `cd` into the extracted repository root.
+3. **Run read-only environment check** (local diagnostic, no paid model calls):
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
    ```
-3. **Install persistently** (quit DSH NEXT Desktop first; uses DSH NEXT's official bundle registration + atomic rollback; or use DSH's native `install_bundle` directly against `plugin/`):
+4. **Install persistently** (quit DSH NEXT Desktop first; uses DSH NEXT's official bundle registration + atomic rollback; or after checking `doctor.ps1`, use DSH's native `install_bundle` against `plugin/`):
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/install.ps1
    ```
-4. **Launch DSH NEXT Desktop & verify real host loading**:
+5. **Launch DSH NEXT Desktop & verify real host loading**:
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
    ```
-5. **Configure Cloud ASR (Recommended: Alibaba Cloud Bailian Beijing) & daily budget** in the local WPF panel (**中文 / EN** switch in top-right):
+6. **Configure Cloud ASR (Recommended: Alibaba Cloud Bailian Beijing) & daily budget** in the local WPF panel (**中文 / EN** switch in top-right):
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/open-settings.ps1
    ```
-6. **Start using Zhiyin**: paste a Bilibili / YouTube link (anonymous access by default—no cookie needed) or an authorized local media grant token (`dsh-video-local:<uuid>`) in any normal workspace chat.
+7. **Start using Zhiyin**: paste a Bilibili / YouTube link (anonymous access by default—no cookie needed) or an authorized local media grant token (`dsh-video-local:<uuid>`) in any normal workspace chat.
 
 To upgrade or uninstall cleanly:
 - Upgrade: `powershell -ExecutionPolicy Bypass -File scripts/upgrade.ps1`
