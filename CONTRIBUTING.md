@@ -10,8 +10,9 @@ Opening an Issue, reporting a bug, asking a question, or suggesting a feature do
 
 Because Zhiyin's original code is Source Available (`SUL-1.0`) and the maintainer preserves the right to offer commercial licenses or standalone commercial editions in the future, **all substantive code, test, script, and documentation Pull Requests require a signed CLA before merging**:
 
-- **Individual Contributors**: Sign the [Harmony Individual CLA v1.0 (Option Five)](./legal/CLA-Individual-v1.0.md) electronically via **CLA Assistant** when prompted on your PR.
-- **Corporate / Employer-Owned Contributions**: If your employer holds rights to your work, either obtain explicit written employer permission or have an authorized representative execute the [Harmony Entity CLA v1.0 (Option Five)](./legal/CLA-Entity-v1.0.md) and send the signed copy to `chinjasonlong@proton.me`.
+- **Individual Independent Contributors**: If you own all rights to your contribution and no employer or legal entity claims IP over it, sign the [Harmony Individual CLA v1.0 (Option Five)](./legal/CLA-Individual-v1.0.md) electronically via **CLA Assistant** when prompted on your PR.
+- **Employed Individuals (With Written Employer Permission / Waiver)**: If you are employed and your employer does **not** own or has explicitly waived rights to your contribution, obtain explicit written employer permission/waiver first, then sign the [Harmony Individual CLA v1.0 (Option Five)](./legal/CLA-Individual-v1.0.md) via **CLA Assistant** and select the corresponding capacity option.
+- **Corporate / Employer-Owned Contributions (Entity CLA Required)**: If a legal entity or employer owns or asserts rights to your contribution (or you are submitting on behalf of an employer), an authorized corporate representative **must** execute the [Harmony Entity CLA v1.0 (Option Five)](./legal/CLA-Entity-v1.0.md) and send the signed copy (listing the specific authorized GitHub accounts) to `chinjasonlong@proton.me`. After manual verification and private archival, the maintainer covers only those explicitly authorized GitHub accounts (whole GitHub organizations are **not** allowlisted by default).
 - **Trivial typo fixes**: If you prefer not to sign a CLA for a single-word typo fix, please report it in an Issue and the maintainer will apply the fix directly.
 
 ### Key Rights & Boundaries

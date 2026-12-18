@@ -2,8 +2,8 @@
 
 This guide walks you through installing and configuring **Zhiyin · Time to Think (`v1.0.0-beta.1`)** in default **Cloud ASR mode** on Windows x64—no Python, PyTorch, or 4.73 GB local model weights required.
 
-> **Using an AI Agent (DSH NEXT, Codex, Claude Code, Antigravity, etc.)?**
-> Give your Agent this repository URL (`https://github.com/chinjason101-lang/zhiyin-time-to-think`) and say *"Please install Zhiyin and connect it to my DSH"* (*"请帮我安装知音，并接入我的 DSH"*). Your Agent can follow [`AGENTS.md`](../AGENTS.md) directly.
+> **Using an AI Agent with local Windows execution capability?**
+> Copy the prompt in [`README.md`](../README.md) / [`README.zh-CN.md`](../README.zh-CN.md) along with the official repository URL (`https://github.com/chinjason101-lang/zhiyin-time-to-think`) so your Agent reads [`AGENTS.md`](../AGENTS.md), checks your environment first, and asks for your explicit confirmation before installing. (Note: reading this guide alone does not grant local installation permissions; Windows x64 + DSH NEXT Desktop `2.0.24-next` is required.)
 
 ---
 

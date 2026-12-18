@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="./README.md">English</a> &nbsp;|&nbsp;
-  <a href="./AGENTS.md">AI Agent 自动安装</a> &nbsp;|&nbsp;
+  <a href="./AGENTS.md">AI Agent 辅助安装</a> &nbsp;|&nbsp;
   <a href="./docs/QUICKSTART.md">快速入门</a> &nbsp;|&nbsp;
   <a href="./docs/ARCHITECTURE.md">系统架构</a> &nbsp;|&nbsp;
   <a href="./docs/LOCAL_ASR.md">可选本地 ASR</a> &nbsp;|&nbsp;
@@ -55,19 +55,24 @@
 
 ---
 
-## 快速上手（人工或 AI Agent 部署）
+## 快速上手（AI Agent 辅助安装或手动安装）
 
-### 让你的 AI Agent 自动安装知音
+### 方式一：AI Agent 辅助安装（推荐入口）
 
-只需将本仓库网址交给拥有本机执行权限的 AI Agent（DSH NEXT、Codex、Claude Code、Antigravity 等）：
+将下面这段提示词直接复制发给**具备本机 Windows 执行能力**的 AI Agent（完整安装与安全规范见 [`AGENTS.md`](./AGENTS.md)）：
 
-`https://github.com/chinjason101-lang/zhiyin-time-to-think`
+```text
+请阅读知音的官方 GitHub 仓库（https://github.com/chinjason101-lang/zhiyin-time-to-think）及 AGENTS.md，先检查我的 Windows 与 DSH NEXT 环境，并在获得我的明确授权后协助我安装知音。
+```
 
-并对它说：**“请帮我安装知音，并接入我的 DSH。”**
+> **重要前提（须同时满足以下三项，并非任意 AI 客户端均可直接安装或运行知音）**：
+> 1. **能理解安装文档 ≠ 能自动执行安装**：仅支持网页问答或只读沙箱的 AI 客户端无法替你执行本机安装，只能提供手动命令参考。
+> 2. **具备经你授权的本机操作能力**：AI Agent 须具备受控的本机 Windows 终端与文件操作能力，且不会擅自修改系统代理/DNS/安全策略或索要你的私人凭据。
+> 3. **目标宿主环境实际兼容**：`v1.0.0-beta.1` 当前仅支持 **Windows x64 + DSH NEXT Desktop（已在 `2.0.24-next` 验证）**。
+>
+> *发布状态说明：当前处于 `v1.0.0-beta.1` 首发候选阶段；本地安装与宿主实载已完成验证，远端 GitHub 标签与 Release 安装地址将在正式发布后生效并另行完成真实远端安装验收。*
 
-Agent 将按根目录 [`AGENTS.md`](./AGENTS.md) 自动探测 `DSH_HOME`、检查依赖、调用 DSH NEXT 官方插件机制持久安装、校验宿主真实加载，并在需要填入云端 ASR 凭据时引导你通过本机 DPAPI 设置面板完成配置（面板右上角支持 **中文 / EN** 切换并记住选择）。
-
-### 手动快速上手（默认云端 ASR 路径）
+### 方式二：手动快速上手（默认云端 ASR 路径）
 
 详细步骤（含阿里云百炼 API Key、北京业务空间标识与预算配置说明）见 [`docs/QUICKSTART.md`](./docs/QUICKSTART.md)。全部脚本默认自动探测 `DSH_HOME`（仅当存在多个 DSH 数据目录时才需显式传入 `-DshHome`）。
 

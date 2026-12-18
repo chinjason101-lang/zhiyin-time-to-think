@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="./README.zh-CN.md">简体中文</a> &nbsp;|&nbsp;
-  <a href="./AGENTS.md">AI Agent Auto-Install</a> &nbsp;|&nbsp;
+  <a href="./AGENTS.md">AI Agent Assisted Install</a> &nbsp;|&nbsp;
   <a href="./docs/QUICKSTART.md">Quickstart</a> &nbsp;|&nbsp;
   <a href="./docs/ARCHITECTURE.md">Architecture</a> &nbsp;|&nbsp;
   <a href="./docs/LOCAL_ASR.md">Optional Local ASR</a> &nbsp;|&nbsp;
@@ -52,17 +52,22 @@ Most video-AI workflows burn thousands of multimodal tokens sampling blind scree
 
 ---
 
-## Quickstart (Human or AI Agent)
+## Quickstart (AI Agent Assisted or Manual)
 
-### Let Your AI Agent Install Zhiyin
+### Option 1: AI Agent Assisted Install (Recommended Entry)
 
-Give your local AI Agent (DSH NEXT, Codex, Claude Code, Antigravity, etc.) this URL:
+Copy and send the prompt below to an AI Agent that has **local Windows execution capability** (see [`AGENTS.md`](./AGENTS.md) for the full Agent runbook):
 
-`https://github.com/chinjason101-lang/zhiyin-time-to-think`
+```text
+Please read Zhiyin's official GitHub repository (https://github.com/chinjason101-lang/zhiyin-time-to-think) and AGENTS.md, inspect my Windows and DSH NEXT environment first, and assist me in installing Zhiyin only after obtaining my explicit confirmation.
+```
 
-and tell it: **"Please help me install Zhiyin and connect it to my DSH."** The Agent will follow [`AGENTS.md`](./AGENTS.md) to auto-discover `DSH_HOME`, check prerequisites, install persistently via DSH NEXT's official bundle mechanism, verify live host loading, and guide you to enter your own Cloud ASR API Key in the local DPAPI settings panel (supports **中文 / EN** toggle).
+> **Important Boundaries (Please Check All 3 Conditions)**:
+> 1. **Reading docs != installing**: An AI client that can read GitHub pages still cannot install Zhiyin unless it also has user-authorized local Windows shell/filesystem execution.
+> 2. **Compatible host required**: Zhiyin `v1.0.0-beta.1` currently supports **Windows x64 + DSH NEXT Desktop (verified on `2.0.24-next`)** only.
+> 3. **Pre-release notice**: `v1.0.0-beta.1` is currently a verified local release candidate; remote GitHub tag/Release installation URLs will take effect and undergo live remote installation verification only after official publication.
 
-### Manual Quickstart (Cloud ASR Default)
+### Option 2: Manual Quickstart (Cloud ASR Default)
 
 Full step-by-step guide (including Alibaba Cloud Bailian API Key, Beijing workspace label, and budget setup): [`docs/QUICKSTART.md`](./docs/QUICKSTART.md). All scripts auto-discover `DSH_HOME` automatically (only pass `-DshHome "<path>"` if you have multiple DSH installations).
 
