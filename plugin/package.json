@@ -1,0 +1,15 @@
+{
+  "name": "dsh-video-v2",
+  "version": "1.0.0-beta.1",
+  "description": "Zhiyin · Time to Think — Audio-first video understanding plugin for DSH NEXT Desktop",
+  "type": "module",
+  "main": "./index.mjs",
+  "license": "SEE LICENSE IN LICENSE",
+  "private": true,
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml",
+      "platforms": ["win32"]
+    }
+  }
+}

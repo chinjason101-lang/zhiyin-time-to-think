@@ -1,0 +1,118 @@
+<p align="center">
+  <img src="./assets/5c3bbc32e8ce45a7f67779c35912da63.png" alt="知音 · Time to Think" width="520" />
+</p>
+
+<h1 align="center">知音 · Time to Think</h1>
+
+<p align="center">
+  <strong>把时间还给自己。</strong><br/>
+  不止于听见，更在于理解。<br/>
+  让信息获取更快，让思考慢下来。<br/>
+  让技术为生活留白。
+</p>
+
+<p align="center">
+  <em>Save time.</em> &nbsp;·&nbsp; <em>It's time to think.</em>
+</p>
+
+<p align="center">
+  <a href="./README.md">English</a> &nbsp;|&nbsp;
+  <a href="./AGENTS.md">AI Agent 自动安装</a> &nbsp;|&nbsp;
+  <a href="./docs/QUICKSTART.md">快速入门</a> &nbsp;|&nbsp;
+  <a href="./docs/ARCHITECTURE.md">系统架构</a> &nbsp;|&nbsp;
+  <a href="./docs/LOCAL_ASR.md">可选本地 ASR</a> &nbsp;|&nbsp;
+  <a href="./docs/PRIVACY_AND_COST.md">隐私与费用</a> &nbsp;|&nbsp;
+  <a href="./LICENSING_FAQ.md">授权 FAQ</a>
+</p>
+
+---
+
+## 为什么做知音？
+
+传统视频理解方案往往在尚未定位重点前就对整条视频大量抽帧，消耗巨量多模态 Token，既昂贵又容易遗漏口播细节。
+
+**知音 · Time to Think**（插件包名：`dsh-video-v2`，公开 Beta：`v1.0.0-beta.1`）面向 **DSH NEXT Desktop（Windows x64）**，坚持 **“音频优先、按需看图、证据可溯源”**：
+
+- **音频优先 + 字幕智能复用**：优先复用内嵌字幕与已验证 L0 缓存；默认走**云端 ASR**（当前已验证并推荐的服务商：**阿里云百炼北京**，体验稳定且成本较低），并支持独立可选安装**本地离线 ASR（CrispASR + FireRedASR2-AED FP32 + FireRedVAD）**。
+- **时间轴可溯源的 L0 证据体系**：提供 `video_locate`、`video_subtitles`、`video_storyboard`、`video_zoom`、`video_probe`、`video_report` 等 9 个工具，所有引用与画面均锚定到精确秒数。
+- **按需视觉取证与四级隐私边界**：仅在问题确实需要阅读 PPT、图表或屏幕文字时才触发抽帧；严格区分“仅口播”、“禁止取图”、“禁止图片外发（仍可本地抽帧核验）”和“全程本地”。
+- **内建安全与费用护栏**：支持**公网直连**与可选本机代理，具备 IPv4/IPv6 双栈 SSRF 防护、DNS Pinning 防重绑定与强制 TLS 1.2+ 校验；API Key 经 Windows DPAPI 保护；日常云端 ASR 带北京时间自然日预算上限与 SQLite 防重发账本。
+- **完全独立运行**：不依赖任何外部记忆库、个人人格插件或个人历史缓存，在干净的 DSH NEXT Desktop 环境中即可完整运行核心功能。
+
+---
+
+## 公开 Beta 支持范围
+
+| 维度 | `v1.0.0-beta.1` 实际状态 |
+| :--- | :--- |
+| **适配宿主** | DSH NEXT Desktop（**已在 `2.0.24-next` 验证**；尚未验证的未来宿主版本不做兼容性承诺） |
+| **操作系统** | Windows x64 |
+| **默认语音转写** | **云端 ASR 开箱可用**（当前已支持并推荐**阿里云百炼北京**，用户自行配置 API Key 与每日预算；知音不与单一云服务商长期绑定） |
+| **本地离线转写** | **独立可选增强**（CrispASR + FireRedASR2-AED FP32 + FireRedVAD；需约 9 GiB 可用物理内存及用户自行下载 Apache-2.0 权重） |
+| **支持媒体源** | 显式授权的本地音视频（≤ 1 GiB）、**B 站（Bilibili）**、**YouTube**（**默认匿名访问，无需 Cookie**；Cookie 仅作必要时手动导入的高级选项，绝不自动读取浏览器 Cookie）。*抖音默认关闭（实验性，不纳入首发支持范围）。* |
+| **网络模式** | 默认**公网直连**（无需 7897 代理端口）；支持在 `config.json` 中可选开启本机回环代理 |
+| **手机 AA / Remote 桥** | **实验性 / 宿主哈希锁定**：宿主版本不匹配时自动安全降级；真实手机端联合验收已延期，**不**宣称为已验收通过 |
+
+---
+
+## 快速上手（人工或 AI Agent 部署）
+
+### 让你的 AI Agent 自动安装知音
+
+只需将本仓库网址交给拥有本机执行权限的 AI Agent（DSH NEXT、Codex、Claude Code、Antigravity 等）：
+
+`https://github.com/chinjason101-lang/zhiyin-time-to-think`
+
+并对它说：**“请帮我安装知音，并接入我的 DSH。”**
+
+Agent 将按根目录 [`AGENTS.md`](./AGENTS.md) 自动探测 `DSH_HOME`、检查依赖、调用 DSH NEXT 官方插件机制持久安装、校验宿主真实加载，并在需要填入云端 ASR 凭据时引导你通过本机 DPAPI 设置面板完成配置（面板右上角支持 **中文 / EN** 切换并记住选择）。
+
+### 手动快速上手（默认云端 ASR 路径）
+
+详细步骤（含阿里云百炼 API Key、北京业务空间标识与预算配置说明）见 [`docs/QUICKSTART.md`](./docs/QUICKSTART.md)。全部脚本默认自动探测 `DSH_HOME`（仅当存在多个 DSH 数据目录时才需显式传入 `-DshHome`）。
+
+1. **准备基础依赖（Windows x64）**：
+   - 安装 **DSH NEXT Desktop**（已在 `2.0.24-next` 验证）
+   - **Node.js `>= 22`**（需要内置 `node:sqlite`）
+   - **FFmpeg / FFprobe**：`winget install Gyan.FFmpeg`
+   - **yt-dlp**：`winget install yt-dlp.yt-dlp`
+   - **PowerShell 7（`pwsh.exe`）**：`winget install Microsoft.PowerShell`（用于 DPAPI 加密保存云端 ASR 凭据与本机设置面板；缺失时插件安全降级不崩溃）
+2. **运行环境自检**：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
+   ```
+3. **持久安装插件**（安装前请先完全退出 DSH NEXT Desktop；自动调用 DSH 官方 bundle 注册与事务回滚；也可通过 DSH 原生 `install_bundle` 直接安装自包含完整授权文件的 `plugin/` 目录）：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts/install.ps1
+   ```
+4. **启动 DSH NEXT Desktop 并校验真实加载**：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
+   ```
+5. **打开本机设置面板**（默认中文，右上角可切换英文并自动记住选择；支持配置云端 ASR 凭据、每日预算与自定义 Markdown 报告模板），原生 `install_bundle` 安装后可直接运行 `<DSH_HOME>\profiles\desktop\node_modules\dsh-video-v2\scripts\open-settings.ps1`：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts/open-settings.ps1
+   ```
+6. **开始使用**：在任意普通工作区会话发送 B 站 / YouTube 链接（默认匿名访问，无需 Cookie），或通过设置面板授权本地音视频（生成 `dsh-video-local:<uuid>`）即可开始分析。
+
+升级与卸载：
+- 升级：`powershell -ExecutionPolicy Bypass -File scripts/upgrade.ps1`
+- 卸载（默认保留用户凭据与本地 ASR 模型；加 `-PurgeData` 彻底清理）：`powershell -ExecutionPolicy Bypass -File scripts/uninstall.ps1`
+
+---
+
+## 授权说明（源码公开 · Source Available）
+
+> **重要说明**：知音自研核心代码采用 **Sustainable Use License v1.0（SPDX：`SUL-1.0`）**，属于 **源码公开（Source Available）**，而非 OSI 定义下的传统开源软件。
+
+- **免费允许**：个人使用、学习研究、自用修改、企业内部使用、创作者/职场人士利用知音提效并获得正常业务收入、以及免费且非商业目的的 Fork 与分享。
+- **需要另行商业授权**：未经授权将受 `SUL-1.0` 保护的代码换皮出售、做成收费插件/商业桌面产品、打包嵌入商业产品对外销售、广告引流换壳、或提供收费托管 SaaS 服务。
+- **完整保留上游开源权利**：`plugin/upstream/*`（18 文件）与 `plugin/audio/transcript-file.mjs` 继续遵循 **Apache-2.0**；`native/crispasr-patch/*` 与 `scripts/convert_fp32.py` 继续遵循 **MIT**；LLVM-MinGW 运行库遵循 **Apache-2.0 WITH LLVM-exception**。
+- **品牌与 Logo**：产品名称“知音 · Time to Think”及 `assets/` 视觉资产保留所有权利（All Rights Reserved）。
+- 详见 [`LICENSE`](./LICENSE)、[`LICENSING_FAQ.md`](./LICENSING_FAQ.md)、[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) 与 [`CONTRIBUTING.md`](./CONTRIBUTING.md)（普通 Issue 与反馈无需签署 CLA；实质性 PR 遵循 Harmony CLA v1.0 Option Five）。
+
+---
+
+## 版权声明
+
+版权所有 © 2026 chinjason101-lang。

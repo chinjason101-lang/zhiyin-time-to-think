@@ -1,0 +1,326 @@
+﻿# Copyright (c) 2026 chinjason101-lang
+# SPDX-License-Identifier: SUL-1.0
+<#
+.SYNOPSIS
+  Shared DSH NEXT Desktop discovery, official plugin-cli runner, and tool probe helpers
+  for Zhiyin · Time to Think (dsh-video-v2).
+#>
+
+function Test-ZhiyinDshHome([string]$Path) {
+    if (-not $Path) { return $false }
+    try {
+        if (-not [IO.Path]::IsPathRooted($Path)) { return $false }
+        $full = [IO.Path]::GetFullPath($Path)
+        return (Test-Path -LiteralPath (Join-Path $full 'profiles\desktop\package.json') -PathType Leaf)
+    } catch {
+        return $false
+    }
+}
+
+function Get-ZhiyinDshAppFromRegistry {
+    $results = New-Object System.Collections.Generic.List[string]
+    $regRoots = @(
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+        'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+    )
+    foreach ($root in $regRoots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($sub in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+            $props = Get-ItemProperty -LiteralPath $sub.PSPath -ErrorAction SilentlyContinue
+            if (-not $props) { continue }
+            $displayName = if ($null -ne $props.PSObject.Properties['DisplayName']) { [string]$props.DisplayName } else { '' }
+            if ($displayName -notmatch 'DSH NEXT') { continue }
+            $installLoc = if ($null -ne $props.PSObject.Properties['InstallLocation']) { [string]$props.InstallLocation } else { '' }
+            if ($installLoc) {
+                $exe = Join-Path $installLoc 'DSH NEXT.exe'
+                if (Test-Path -LiteralPath $exe -PathType Leaf) { $results.Add([IO.Path]::GetFullPath($exe)) }
+            }
+            $uninstall = if ($null -ne $props.PSObject.Properties['UninstallString']) { [string]$props.UninstallString } else { '' }
+            if ($uninstall -match '"([^"]*Uninstall DSH NEXT\.exe)"') {
+                $dir = Split-Path -Parent $Matches[1]
+                $exe = Join-Path $dir 'DSH NEXT.exe'
+                if (Test-Path -LiteralPath $exe -PathType Leaf) { $results.Add([IO.Path]::GetFullPath($exe)) }
+            }
+        }
+    }
+    return @($results | Select-Object -Unique)
+}
+
+function Find-ZhiyinDshHomeCandidates {
+    $candidates = @()
+    $seen = @{}
+
+    $rawList = @()
+    if ($env:DSH_HOME) { $rawList += [pscustomobject]@{ path = $env:DSH_HOME; source = 'env:DSH_HOME' } }
+
+    if ($env:APPDATA) {
+        foreach ($fname in @('desktop-next-location.json', 'desktop-next-last-home.json')) {
+            $locFile = Join-Path $env:APPDATA "DSH NEXT\home\$fname"
+            if (Test-Path -LiteralPath $locFile -PathType Leaf) {
+                try {
+                    $obj = Get-Content -LiteralPath $locFile -Raw | ConvertFrom-Json
+                    if ($null -ne $obj.PSObject.Properties['home'] -and $obj.home) {
+                        $rawList += [pscustomobject]@{ path = [string]$obj.home; source = "appdata:$fname" }
+                    }
+                } catch {}
+            }
+        }
+    }
+
+    if ($env:USERPROFILE) {
+        $rawList += [pscustomobject]@{ path = (Join-Path $env:USERPROFILE '.dsh'); source = 'default:~/.dsh' }
+    }
+    if ($env:LOCALAPPDATA) {
+        $rawList += [pscustomobject]@{ path = (Join-Path $env:LOCALAPPDATA 'DSH-Next\DSH-Data'); source = 'default:LOCALAPPDATA\DSH-Next\DSH-Data' }
+        $rawList += [pscustomobject]@{ path = (Join-Path $env:LOCALAPPDATA 'DSH-Next'); source = 'default:LOCALAPPDATA\DSH-Next' }
+    }
+
+    foreach ($exe in (Get-ZhiyinDshAppFromRegistry)) {
+        $appDir = Split-Path -Parent $exe
+        $parentDir = Split-Path -Parent $appDir
+        if ($parentDir) {
+            $rawList += [pscustomobject]@{ path = (Join-Path $parentDir 'DSH-Data'); source = 'registry-sibling:DSH-Data' }
+        }
+    }
+
+    foreach ($item in $rawList) {
+        if (-not $item.path) { continue }
+        if (-not (Test-ZhiyinDshHome $item.path)) { continue }
+        $full = [IO.Path]::GetFullPath($item.path)
+        $key = $full.ToLowerInvariant()
+        if (-not $seen.ContainsKey($key)) {
+            $seen[$key] = $true
+            $candidates += [pscustomobject]@{ path = $full; source = $item.source }
+        }
+    }
+
+    return $candidates
+}
+
+function Resolve-ZhiyinDshHome {
+    param(
+        [string]$DshHome,
+        [switch]$AllowMissing,
+        [switch]$AllowAmbiguous
+    )
+    if ($DshHome) {
+        if (-not [IO.Path]::IsPathRooted($DshHome)) {
+            throw "DshHome must be an absolute path: $DshHome"
+        }
+        $full = [IO.Path]::GetFullPath($DshHome)
+        $valid = Test-ZhiyinDshHome $full
+        if (-not $valid -and -not $AllowMissing) {
+            throw "DSH NEXT Desktop profile not found at $(Join-Path $full 'profiles\desktop\package.json'). Launch DSH NEXT Desktop once to initialize it, or check -DshHome."
+        }
+        return [pscustomobject]@{
+            path = $full
+            source = 'param'
+            ambiguous = $false
+            candidates = @([pscustomobject]@{ path = $full; source = 'param' })
+        }
+    }
+
+    $found = @(Find-ZhiyinDshHomeCandidates)
+    if ($found.Count -eq 1) {
+        return [pscustomobject]@{
+            path = $found[0].path
+            source = $found[0].source
+            ambiguous = $false
+            candidates = $found
+        }
+    }
+    if ($found.Count -gt 1) {
+        if ($AllowAmbiguous) {
+            return [pscustomobject]@{
+                path = $null
+                source = 'ambiguous'
+                ambiguous = $true
+                candidates = $found
+            }
+        }
+        $list = ($found | ForEach-Object { "  - $($_.path) ($($_.source))" }) -join "`n"
+        throw "Multiple DSH NEXT data directories detected. Confirm with the user and re-run with -DshHome <path>:`n$list"
+    }
+
+    if ($AllowMissing) {
+        return [pscustomobject]@{
+            path = $null
+            source = 'not-found'
+            ambiguous = $false
+            candidates = @()
+        }
+    }
+    throw "Could not auto-detect DSH NEXT Desktop data directory (DSH_HOME). Launch DSH NEXT Desktop once, or pass -DshHome '<path>' (directory containing profiles\desktop\package.json)."
+}
+
+function Find-ZhiyinDshApp([AllowNull()][string]$DshHome) {
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($env:ZHIYIN_DSH_APP_EXE -and (Test-Path -LiteralPath $env:ZHIYIN_DSH_APP_EXE -PathType Leaf)) {
+        $candidates.Add([IO.Path]::GetFullPath($env:ZHIYIN_DSH_APP_EXE))
+    }
+    if ($DshHome) {
+        $parent = Split-Path -Parent $DshHome
+        if ($parent) {
+            $sibling = Join-Path $parent 'DSH NEXT\DSH NEXT.exe'
+            if (Test-Path -LiteralPath $sibling -PathType Leaf) { $candidates.Add([IO.Path]::GetFullPath($sibling)) }
+        }
+    }
+    foreach ($regExe in (Get-ZhiyinDshAppFromRegistry)) {
+        $candidates.Add($regExe)
+    }
+    foreach ($dir in @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\DSH NEXT'),
+        (Join-Path $env:ProgramFiles 'DSH NEXT')
+    )) {
+        if ($dir) {
+            $exe = Join-Path $dir 'DSH NEXT.exe'
+            if (Test-Path -LiteralPath $exe -PathType Leaf) { $candidates.Add([IO.Path]::GetFullPath($exe)) }
+        }
+    }
+    $exePath = $candidates | Select-Object -Unique | Select-Object -First 1
+    if (-not $exePath) { return $null }
+    $appDir = Split-Path -Parent $exePath
+    $asar = Join-Path $appDir 'resources\app.asar'
+    $pluginCli = Join-Path $asar 'lib\plugin-cli.js'
+    $ver = $null
+    try { $ver = (Get-Item -LiteralPath $exePath).VersionInfo.ProductVersion } catch {}
+    return [pscustomobject]@{
+        exe = $exePath
+        appDir = $appDir
+        asar = $asar
+        pluginCli = $pluginCli
+        hasPluginCli = (Test-Path -LiteralPath $asar -PathType Leaf)
+        version = $ver
+    }
+}
+
+function Invoke-ZhiyinDshPluginCli {
+    param(
+        [Parameter(Mandatory)]$DshApp,
+        [Parameter(Mandatory)][string]$DshHome,
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [int]$TimeoutMs = 120000
+    )
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $DshApp.exe
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.EnvironmentVariables['ELECTRON_RUN_AS_NODE'] = '1'
+    $psi.EnvironmentVariables['DSH_HOME'] = $DshHome
+    $allArgs = @($DshApp.pluginCli, 'desktop') + $Arguments
+    $escaped = $allArgs | ForEach-Object {
+        if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+    }
+    $psi.Arguments = $escaped -join ' '
+
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    try {
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit($TimeoutMs)) {
+            try { $proc.Kill() } catch {}
+            throw "DSH NEXT plugin-cli timed out after $($TimeoutMs / 1000)s."
+        }
+        $stdout = $stdoutTask.GetAwaiter().GetResult()
+        $stderr = $stderrTask.GetAwaiter().GetResult()
+        return [pscustomobject]@{
+            exitCode = $proc.ExitCode
+            stdout = $stdout
+            stderr = $stderr
+        }
+    } finally {
+        $proc.Dispose()
+    }
+}
+
+function Read-ZhiyinUserConfig([AllowNull()][string]$DshHome) {
+    if (-not $DshHome) { return $null }
+    $cfgPath = Join-Path $DshHome 'video-v2\config.json'
+    if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) { return $null }
+    try { return (Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json) } catch { return $null }
+}
+
+function Get-ZhiyinWingetBinDirs([string]$PackagePattern) {
+    $out = New-Object System.Collections.Generic.List[string]
+    if (-not $env:LOCALAPPDATA) { return @() }
+    $pkgRoot = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+    if (-not (Test-Path -LiteralPath $pkgRoot -PathType Container)) { return @() }
+    foreach ($pkg in @(Get-ChildItem -LiteralPath $pkgRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $PackagePattern })) {
+        $out.Add($pkg.FullName)
+        foreach ($sub in @(Get-ChildItem -LiteralPath $pkg.FullName -Directory -ErrorAction SilentlyContinue)) {
+            $out.Add($sub.FullName)
+            $binDir = Join-Path $sub.FullName 'bin'
+            if (Test-Path -LiteralPath $binDir -PathType Container) { $out.Add($binDir) }
+        }
+    }
+    return @($out)
+}
+
+function Get-ZhiyinPythonScriptsDirs {
+    $out = New-Object System.Collections.Generic.List[string]
+    $roots = @()
+    if ($env:LOCALAPPDATA) { $roots += (Join-Path $env:LOCALAPPDATA 'Programs\Python') }
+    if ($env:APPDATA) { $roots += (Join-Path $env:APPDATA 'Python') }
+    foreach ($root in $roots) {
+        if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+        foreach ($sub in @(Get-ChildItem -LiteralPath $root -Directory -Filter 'Python3*' -ErrorAction SilentlyContinue | Sort-Object Name -Descending)) {
+            $scriptsDir = Join-Path $sub.FullName 'Scripts'
+            if (Test-Path -LiteralPath $scriptsDir -PathType Container) { $out.Add($scriptsDir) }
+        }
+    }
+    return @($out)
+}
+
+function Find-ZhiyinTool {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [AllowNull()][string]$DshHome,
+        [AllowNull()][string]$EnvVar,
+        [AllowNull()][string]$ConfigKey,
+        [string[]]$ExtraDirs = @()
+    )
+    if ($EnvVar) {
+        $envVal = [Environment]::GetEnvironmentVariable($EnvVar)
+        if ($envVal -and (Test-Path -LiteralPath $envVal -PathType Leaf)) { return [IO.Path]::GetFullPath($envVal) }
+    }
+    if ($DshHome -and $ConfigKey) {
+        $cfg = Read-ZhiyinUserConfig $DshHome
+        if ($cfg -and $null -ne $cfg.PSObject.Properties['bins'] -and $cfg.bins -and $null -ne $cfg.bins.PSObject.Properties[$ConfigKey]) {
+            $val = [string]$cfg.bins.$ConfigKey
+            if ($val -and (Test-Path -LiteralPath $val -PathType Leaf)) { return [IO.Path]::GetFullPath($val) }
+        }
+    }
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source -PathType Leaf)) { return $cmd.Source }
+
+    $dirs = New-Object System.Collections.Generic.List[string]
+    foreach ($d in $ExtraDirs) { if ($d) { $dirs.Add($d) } }
+    if ($Name -ieq 'ffmpeg.exe' -or $Name -ieq 'ffprobe.exe') {
+        foreach ($d in (Get-ZhiyinWingetBinDirs '^(?:Gyan|BtbN)\.FFmpeg')) { $dirs.Add($d) }
+    } elseif ($Name -ieq 'yt-dlp.exe') {
+        foreach ($d in (Get-ZhiyinWingetBinDirs '^yt-dlp\.yt-dlp')) { $dirs.Add($d) }
+        foreach ($d in (Get-ZhiyinPythonScriptsDirs)) { $dirs.Add($d) }
+    }
+    if ($DshHome) {
+        $rtDir = Join-Path $DshHome 'local-plugins\runtime'
+        if (Test-Path -LiteralPath $rtDir -PathType Container) {
+            $dirs.Add($rtDir)
+            $filter = if ($Name -ieq 'pwsh.exe') { 'powershell*' } elseif ($Name -ieq 'ffmpeg.exe' -or $Name -ieq 'ffprobe.exe') { 'ffmpeg*' } elseif ($Name -ieq 'yt-dlp.exe') { 'yt-dlp*' } else { $null }
+            if ($filter) {
+                foreach ($sub in @(Get-ChildItem -LiteralPath $rtDir -Directory -Filter $filter -ErrorAction SilentlyContinue | Sort-Object Name -Descending)) {
+                    $dirs.Add($sub.FullName)
+                    $binSub = Join-Path $sub.FullName 'bin'
+                    if (Test-Path -LiteralPath $binSub -PathType Container) { $dirs.Add($binSub) }
+                }
+            }
+        }
+    }
+    foreach ($dir in $dirs) {
+        $candidate = Join-Path $dir $Name
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return [IO.Path]::GetFullPath($candidate) }
+    }
+    return $null
+}

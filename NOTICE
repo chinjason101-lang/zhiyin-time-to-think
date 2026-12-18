@@ -1,0 +1,51 @@
+# NOTICE
+
+## Zhiyin · Time to Think (`dsh-video-v2`)
+
+Copyright (c) 2026 chinjason101-lang.
+
+Original components of Zhiyin · Time to Think are made available under the
+Sustainable Use License, Version 1.0 (SPDX: `SUL-1.0`). See `LICENSE` for full
+terms and component-level licensing scope.
+
+### Brand & Visual Assets Reservation
+
+The product name **"知音 · Time to Think"**, its brand copy, and the logo file
+`assets/5c3bbc32e8ce45a7f67779c35912da63.png` are **All Rights Reserved** by
+the project author and are not covered by the software code license.
+
+### Scope of Responsibility
+
+- Zhiyin does not host, mirror, or redistribute third-party videos or model weights.
+- Zhiyin does not bypass paywalls, DRM, or region locks, and does not perform
+  bulk crawling or rate-limit evasion.
+- Users are solely responsible for ensuring they have the legal right to process
+  any local file or public URL they submit and for complying with applicable
+  platform terms and local laws.
+
+---
+
+## Upstream Attribution: SAOS-3624/dsh-video-storyboard (Apache-2.0)
+
+This product includes selected and adapted modules under `plugin/upstream/` and
+`plugin/audio/transcript-file.mjs` derived from `SAOS-3624/dsh-video-storyboard`
+version 0.8.5 (commit `aaa5aa7c5ee607591fdddf787e66bb2edd1db94e`), licensed
+under the Apache License, Version 2.0. The upstream NOTICE is preserved below:
+
+> Copyright 2026 SAOS-3624
+>
+> Licensed under the Apache License, Version 2.0 (the "License");
+> you may not use this file except in compliance with the License.
+> You may obtain a copy of the License at
+>
+>     http://www.apache.org/licenses/LICENSE-2.0
+>
+> Unless required by applicable law or agreed to in writing, software
+> distributed under the License is distributed on an "AS IS" BASIS,
+> WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+> See the License for the specific language governing permissions and
+> limitations under the License.
+
+See `MODIFICATIONS.md` for the exact list of modified files and
+`THIRD_PARTY_NOTICES.md` for all additional third-party licenses (`CrispASR`,
+`ggml`, `LLVM-MinGW`).

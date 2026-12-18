@@ -1,0 +1,135 @@
+# Quickstart Guide / 快速入门指南
+
+This guide walks you through installing and configuring **Zhiyin · Time to Think (`v1.0.0-beta.1`)** in default **Cloud ASR mode** on Windows x64—no Python, PyTorch, or 4.73 GB local model weights required.
+
+> **Using an AI Agent (DSH NEXT, Codex, Claude Code, Antigravity, etc.)?**
+> Give your Agent this repository URL (`https://github.com/chinjason101-lang/zhiyin-time-to-think`) and say *"Please install Zhiyin and connect it to my DSH"* (*"请帮我安装知音，并接入我的 DSH"*). Your Agent can follow [`AGENTS.md`](../AGENTS.md) directly.
+
+---
+
+## Step 1: Install Prerequisites
+
+| Dependency | Purpose | Install Command (Windows) |
+| :--- | :--- | :--- |
+| **DSH NEXT Desktop** *(verified on `2.0.24-next`)* | Host application *(unverified future versions are not guaranteed)* | Install official DSH NEXT Desktop |
+| **Node.js** (`>= 22`) | Runtime & built-in `node:sqlite` | `winget install OpenJS.NodeJS.LTS` |
+| **FFmpeg & FFprobe** | Audio extraction & on-demand storyboard frames | `winget install Gyan.FFmpeg` |
+| **yt-dlp** | Public site metadata extraction (**Bilibili / YouTube**) | `winget install yt-dlp.yt-dlp` |
+| **PowerShell 7 (`pwsh.exe`)** | Windows DPAPI Cloud ASR credential storage & WPF settings panel | `winget install Microsoft.PowerShell` |
+
+> **What if PowerShell 7 is missing?** Zhiyin still loads safely without crashing (`pwshAvailable: false`), but DPAPI-protected Cloud ASR credentials, optional site cookies, and the settings GUI require `pwsh.exe`.
+>
+> **Already have portable FFmpeg / yt-dlp outside `PATH`?** You do not need to reinstall them—simply point `<DSH_HOME>\video-v2\config.json` `bins` to their paths (see Step 6).
+
+---
+
+## Step 2: Check Your Environment (Auto-Discovers `DSH_HOME`)
+
+All scripts automatically discover your DSH NEXT data directory (`DSH_HOME`) from `$env:DSH_HOME`, `%APPDATA%\DSH NEXT\home\desktop-next-location.json`, `~/.dsh`, and standard Windows locations. Only pass `-DshHome "<path>"` if multiple DSH installations are detected.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
+```
+
+---
+
+## Step 3: Install Persistently into DSH NEXT Desktop
+
+### Option A: Official Script Installer (Recommended for External Agents & CLI)
+
+**Quit DSH NEXT Desktop completely** before running:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/install.ps1
+```
+
+What the installer does:
+1. Copies the self-contained `plugin/` bundle (including full `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `MODIFICATIONS.md`, `LICENSING_FAQ.md`, and `licenses/`) into `<DSH_HOME>\local-plugins\dsh-video-v2\1.0.0-beta.1\`.
+2. Backs up `profiles\desktop\package.json` and `pnpm-lock.yaml` under `<DSH_HOME>\video-v2\install-transactions\`.
+3. Registers `dsh-video-v2` via **DSH NEXT's official `plugin-cli.js` / bundled `pnpm`** (`dependencies` + `dsh.profile.bundles` + `pnpm-lock.yaml` + `node_modules\dsh-video-v2`), so the plugin persists cleanly across restarts and future DSH Market installs—without manually editing `cordis.patch.yml`.
+4. Automatically rolls back every change if any step fails.
+
+### Option B: DSH Native `install_bundle` (Directly Inside DSH NEXT)
+
+Because `plugin/` declares `"dsh": { "bundle": { "patch": "./cordis.patch.yml", "platforms": ["win32"] } }` and ships its own complete mixed-license notices plus self-contained maintenance scripts (`plugin/scripts/open-settings.ps1` and `plugin/scripts/recover-task.ps1`), DSH NEXT's native `install_bundle` can install `plugin/` directly (either from a local clone's absolute `plugin/` directory or, after publication, from `github:chinjason101-lang/zhiyin-time-to-think#v1.0.0-beta.1&path:plugin`), followed by a DSH restart. After native installation, run settings or recovery directly from `<DSH_HOME>\profiles\desktop\node_modules\dsh-video-v2\scripts\` without needing the Git repository.
+
+> **Upgrading from an internal `1.0.0-rc.*` build?** Because SemVer 2.0.0 sorts `1.0.0-beta.1` lower than `1.0.0-rc.13.7`, the scripts refuse to overwrite an existing `1.0.0-rc.*` installation by default. Pass `-AllowRcMigration` to `scripts/upgrade.ps1` only if you intentionally want to migrate.
+
+---
+
+## Step 4: Verify Real Host Loading
+
+Start **DSH NEXT Desktop**, wait ~5 seconds, and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
+```
+
+Confirm **Live Host Load** prints `VERIFIED (v1.0.0-beta.1, 9/9 tools, ...)`. `doctor.ps1` checks that `runtime.json` belongs to a live DSH host process (guarding against stale files and Windows PID reuse) and matches the installed plugin version and path.
+
+---
+
+## Step 5: Configure Cloud ASR & Daily Budget / 配置云端 ASR 与每日预算
+
+> **Vendor-Neutral Positioning / 云端 ASR 开放定位**: Zhiyin uses **Cloud ASR** as its default transcription capability and is **not** locked to any single cloud vendor long-term. In `v1.0.0-beta.1`, the currently supported and recommended Cloud ASR provider is **Alibaba Cloud Bailian (Beijing / 阿里云百炼北京)** because it is thoroughly verified, reliable, and low-cost (`qwen-audio-3.1-asr-flash`). Offline **Local ASR** remains an independent optional path.
+
+Open the local WPF settings panel (defaults to Simplified Chinese; click **EN / 中文** in the top-right corner to switch and remember your preference):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/open-settings.ps1
+```
+
+### How to Configure Alibaba Cloud Bailian (Beijing) / 阿里云百炼北京配置步骤
+
+1. **Create a dedicated API Key / 获取视频专用 API Key**：
+   - Log in to the **Alibaba Cloud Bailian Console (阿里云百炼控制台)** and switch to the **Beijing (`cn-beijing`)** region.
+   - Go to **API-KEY Management (API-KEY 管理)** and create a dedicated API Key for Zhiyin (we strongly recommend a dedicated key rather than reusing a broad admin key; enable access to `qwen-audio-3.1-asr-flash`).
+2. **Copy your Beijing Workspace Label / 获取北京业务空间标识**：
+   - In Bailian Beijing, workspace requests route to your workspace-specific HTTPS host `<workspace>.cn-beijing.maas.aliyuncs.com`.
+   - Find your workspace's API domain in the Bailian console (**业务空间 / 模型调用地址**).
+   - **Simplified input**: In Zhiyin's settings panel, you can paste **either** just the `<workspace>` prefix **or** the full `https://<workspace>.cn-beijing.maas.aliyuncs.com/...` URL—the panel automatically extracts and saves the workspace label.
+3. **Save Credentials (DPAPI Encrypted) / 本机加密保存**：
+   - Paste the workspace label and API Key into **云端 ASR 凭据 / Cloud ASR Credentials** and click **保存替换 / Save / Replace**.
+   - The key is encrypted locally via Windows DPAPI (`CurrentUser`) and never logged or sent to any third party.
+4. **Set Daily Budget Ceiling / 设置每日估算预算上限**：
+   - Under **日常云端 ASR 预算上限 / Daily Cloud ASR Budget Ceiling**, enter your Beijing calendar-day cap in CNY (minimum `0.05`, suggested starting cap `5.00` CNY; typical speech transcription costs roughly `0.002–0.004 CNY/min`) and click **保存金额并启用 / Save & Enable**.
+5. **Site Cookies (Optional Advanced) / 站点 Cookie（高级可选）**：
+   - **Bilibili and YouTube default to anonymous access—no Cookie is required.**
+   - Only import a single-site Netscape cookie file if a specific video requires login. Zhiyin **never** reads your browser cookies automatically.
+
+---
+
+## Step 6: Optional Network & Tool Configuration (`config.json`)
+
+By default, Zhiyin connects **directly** over HTTPS (with IPv4/IPv6 SSRF protection and DNS pinning). If you need a local loopback HTTP CONNECT proxy—for example, to reach YouTube from restricted networks, **or if your Windows machine runs a TUN/Fake-IP proxy (such as Clash Verge / Mihomo assigning `198.18.0.0/15` synthetic IPs, which direct-mode SSRF defense intentionally blocks with `site-metadata-dns-policy-denied`)**—or want to point to portable binaries outside `PATH`, create `<DSH_HOME>\video-v2\config.json`:
+
+```json
+{
+  "network": {
+    "mode": "proxy",
+    "proxyPort": 7897
+  },
+  "bins": {
+    "ffmpeg": "C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe",
+    "ytDlp": "C:\\Tools\\yt-dlp\\yt-dlp.exe",
+    "pwsh": "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
+  }
+}
+```
+
+---
+
+## Step 7: Customize Report Template & Start Using Zhiyin / 自定义报告模板与开始使用
+
+- **Report Template (Optional) / 报告模板（可选）**：
+  - Zhiyin ships with a clean, reading-first default Markdown report template (timestamps are omitted in body prose unless your custom template or current question explicitly asks for them, while the underlying L0 timeline remains intact).
+  - To customize report structure, length, tone, analysis focus, or timestamp preferences, open the settings panel (`scripts/open-settings.ps1`, or `<DSH_HOME>\profiles\desktop\node_modules\dsh-video-v2\scripts\open-settings.ps1` after native `install_bundle`) -> **报告模板 / Report Template** to **Import `.md`**, **Open Editor**, or **Reset Default**. Custom templates are stored under `<DSH_HOME>\video-v2\owner\report-templates\custom.md` and activated by `<DSH_HOME>\video-v2\owner\report-template.json` (`{"version":1,"mode":"custom"}`, written automatically when importing in the settings panel; without PowerShell 7 you can create both files manually). They stay independent of the plugin install directory and are preserved across upgrades (hard cap **64 KiB**, with a lightweight token reminder above **16 KiB** and no silent truncation; automatically falls back to default if invalid). Prompt priority is strictly: (1) immutable safety/privacy/budget/tool/evidence rules, (2) your explicit request in the current turn, (3) your custom template, (4) the built-in default template.
+- **Bilibili / YouTube (anonymous by default)**: *"请帮我总结这个视频的核心观点：https://www.bilibili.com/video/BV..."*
+- **Local media**: Open the settings panel -> **授权本地音视频 / Authorize Local Audio / Video** -> select the active chat -> pick a local file (`<= 1 GiB`) -> paste the generated `dsh-video-local:<uuid>` request into that chat.
+- **Network Interruption & Self-Service Recovery / 断网与自助恢复**：
+  - If a network drop occurs before Cloud ASR connects (`ENOTFOUND`/`ECONNREFUSED`), Zhiyin confirms zero bytes were sent (`¥0.00`) without freezing; once back online, simply send `继续视频任务 <taskId>` in the same chat.
+  - If a connection drops mid-upload or mid-stream (`ECONNRESET`), Zhiyin pauses with a structured in-chat status notice containing the exact executable read-only recovery command and protects against double billing. Run `<DSH_HOME>\profiles\desktop\node_modules\dsh-video-v2\scripts\recover-task.ps1 -Status` (or `scripts/recover-task.ps1 -Status` from a repo clone) to inspect preserved slices and unsettled items, verify your Bailian bill yourself before explicitly authorizing `-Reconcile ... -ConfirmReconcile`, and resume via `继续视频任务 <taskId>`—or hand over the preserved audio track to Local ASR via `改用本地继续视频任务 <taskId>` (if Local ASR is installed; preserves all cloud evidence and the settlement fence intact).
+
+*(Douyin is disabled by default in `v1.0.0-beta.1`.)*
+
+Want offline local transcription too? Continue to [`docs/LOCAL_ASR.md`](./LOCAL_ASR.md).

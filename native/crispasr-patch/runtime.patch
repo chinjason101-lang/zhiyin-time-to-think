@@ -1,0 +1,414 @@
+diff --git a/src/core/gguf_loader.cpp b/src/core/gguf_loader.cpp
+index 07f631d..3d9ccd1 100644
+--- a/src/core/gguf_loader.cpp
++++ b/src/core/gguf_loader.cpp
+@@ -584,7 +584,14 @@ static bool load_weights_impl(const char* path, ggml_backend_t backend, IncludeT
+     // failing chatterbox-turbo load on macOS); opt out with
+     // `CRISPASR_GGUF_MMAP=0`.
+     if (mmap_loader_enabled() && core_cpu_backend::is_cpu(backend)) {
+-        MappedFile mf(path, /*writable=*/true);
++        // This build runs only immutable FireRed AED weights. Avoid charging the
++        // entire Windows file mapping to private commitment for copy-on-write.
++#ifdef OPT0B_READONLY_WEIGHTS
++        constexpr bool writable_weights = false;
++#else
++        constexpr bool writable_weights = true;
++#endif
++        MappedFile mf(path, writable_weights);
+         if (mf.ok) {
+             const size_t data_off = gguf_get_data_offset(gctx);
+             const size_t mmap_size = mf.size;
+@@ -662,6 +669,10 @@ static bool load_weights_impl(const char* path, ggml_backend_t backend, IncludeT
+                 }
+             }
+             if (bounds_ok) {
++#ifdef OPT0B_READONLY_WEIGHTS
++                if (!writable_weights)
++                    fprintf(stderr, "%s: read-only CPU mmap (%zu GGUF file bytes)\n", tag, mmap_size);
++#endif
+                 for (ggml_tensor* t = ggml_get_first_tensor(out.ctx); t; t = ggml_get_next_tensor(out.ctx, t)) {
+                     out.tensors[ggml_get_name(t)] = t;
+                     const int64_t tid = gguf_find_tensor(gctx, ggml_get_name(t));
+diff --git a/src/core/sched_prof.h b/src/core/sched_prof.h
+index 8a7c523..344ba3c 100644
+--- a/src/core/sched_prof.h
++++ b/src/core/sched_prof.h
+@@ -82,8 +82,30 @@ inline bool callback(ggml_tensor* tensor, bool ask, void* user_data) {
+     return true;
+ }
+ 
++#ifdef OPT0B_READONLY_WEIGHTS
++inline void audit_f32(ggml_cgraph* graph) {
++    static const bool active = std::getenv("OPT0B_AUDIT_F32") != nullptr;
++    if (!active)
++        return;
++    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
++        const auto* node = ggml_graph_node(graph, i);
++        if (node->op == GGML_OP_MUL_MAT &&
++            (node->type != GGML_TYPE_F32 || node->src[0]->type != GGML_TYPE_F32 ||
++             node->src[1]->type != GGML_TYPE_F32)) {
++            std::fprintf(stderr, "OPT0B unexpected MUL_MAT precision: %s, %s -> %s\n",
++                         ggml_type_name(node->src[0]->type), ggml_type_name(node->src[1]->type),
++                         ggml_type_name(node->type));
++            std::abort();
++        }
++    }
++}
++#endif
++
+ inline ggml_status compute(ggml_backend_sched_t sched, ggml_cgraph* graph, const char* label,
+                            const char* legacy_env = nullptr) {
++#ifdef OPT0B_READONLY_WEIGHTS
++    audit_f32(graph);
++#endif
+     if (!enabled(legacy_env))
+         return ggml_backend_sched_graph_compute(sched, graph);
+ 
+diff --git a/src/firered_asr.cpp b/src/firered_asr.cpp
+index aa3f440..29ee515 100644
+--- a/src/firered_asr.cpp
++++ b/src/firered_asr.cpp
+@@ -79,16 +79,28 @@ static int firered_ggml_attn_mode() {
+     return v;
+ }
+ 
++static thread_local firered_asr_phase_observer phase_observer = nullptr;
++static thread_local void* phase_observer_user = nullptr;
++extern "C" void firered_asr_set_phase_observer(firered_asr_phase_observer observer, void* user) {
++    phase_observer = observer;
++    phase_observer_user = user;
++}
++
+ struct firered_bench_stage {
+     const char* name;
+     std::chrono::steady_clock::time_point t0;
+     explicit firered_bench_stage(const char* n) : name(n), t0(std::chrono::steady_clock::now()) {}
+-    ~firered_bench_stage() {
+-        if (!firered_bench_enabled())
++    ~firered_bench_stage() { finish(); }
++    void finish() {
++        if (!name)
+             return;
+         auto t1 = std::chrono::steady_clock::now();
+         double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+-        std::fprintf(stderr, "  firered_bench: %-22s %.2f ms\n", name, ms);
++        if (phase_observer)
++            phase_observer(name, ms / 1000.0, phase_observer_user);
++        if (firered_bench_enabled())
++            std::fprintf(stderr, "  firered_bench: %-22s %.2f ms\n", name, ms);
++        name = nullptr;
+     }
+ };
+ 
+@@ -245,6 +257,9 @@ struct firered_model {
+ };
+ 
+ struct firered_asr_context {
++    firered_asr_ctc_observer ctc_observer = nullptr;
++    void* ctc_observer_user = nullptr;
++    bool official_aed_beam = false;
+     firered_asr_context_params params;
+     firered_model model;
+ 
+@@ -310,6 +325,16 @@ extern "C" void firered_asr_set_beam_size(struct firered_asr_context* ctx, int b
+         ctx->params.beam_size = (beam_size > 0) ? beam_size : 1;
+ }
+ 
++extern "C" void firered_asr_set_ctc_observer(struct firered_asr_context* ctx, firered_asr_ctc_observer observer,
++                                             void* user) {
++    ctx->ctc_observer = observer;
++    ctx->ctc_observer_user = user;
++}
++
++extern "C" void firered_asr_set_official_aed_beam(struct firered_asr_context* ctx) {
++    ctx->official_aed_beam = true;
++}
++
+ // --- Tensor loading helpers ---
+ 
+ static void load_ffn(const std::map<std::string, ggml_tensor*>& ts, const char* prefix, firered_enc_ffn& ffn) {
+@@ -398,6 +423,7 @@ extern "C" struct firered_asr_context* firered_asr_init_from_file(const char* pa
+ 
+     auto& m = ctx->model;
+     auto& hp = m.hp;
++    bool tie_output_embedding = false;
+ 
+     // ---- pass 1: read hparams + vocab ----
+     {
+@@ -425,6 +451,7 @@ extern "C" struct firered_asr_context* firered_asr_init_from_file(const char* pa
+         if (hp.n_head_dec == 0)
+             hp.n_head_dec = hp.n_head; // default: same as encoder
+         hp.head_dim = hp.d_model / hp.n_head;
++        tie_output_embedding = core_gguf::kv_bool(gctx, "firered.tie_output_embedding", false);
+ 
+         // Tokenizer
+         m.vocab.resize(hp.odim);
+@@ -458,7 +485,7 @@ extern "C" struct firered_asr_context* firered_asr_init_from_file(const char* pa
+         return !(e && *e && *e != '0');
+     }();
+     if (params.verbosity >= 1)
+-        fprintf(stderr, "firered_asr: loading weights to %s (Q4_K SIMD decoder)...\n",
++        fprintf(stderr, "firered_asr: loading weights to %s...\n",
+                 enc_gpu ? "GPU(enc)+CPU(dec)" : "CPU");
+     core_gguf::WeightLoad wl;
+     const bool loaded =
+@@ -475,6 +502,17 @@ extern "C" struct firered_asr_context* firered_asr_init_from_file(const char* pa
+     m.buf = wl.buf;
+     m.buf_cpu = wl.buf_cpu;
+     auto& ts = wl.tensors;
++    if (tie_output_embedding) {
++        size_t f32 = 0;
++        for (const auto& item : ts)
++            f32 += item.second->type == GGML_TYPE_F32;
++        fprintf(stderr, "firered_asr: FP32 candidate: %zu/%zu tensors F32, backend=%s\n",
++                f32, ts.size(), ggml_backend_name(ctx->backend));
++        if (f32 != ts.size() || ts.size() != 944 || !core_cpu_backend::is_cpu(ctx->backend)) {
++            firered_asr_free(ctx);
++            return nullptr;
++        }
++    }
+ 
+     auto get = [&](const char* name) -> ggml_tensor* {
+         auto it = ts.find(name);
+@@ -549,6 +587,8 @@ extern "C" struct firered_asr_context* firered_asr_init_from_file(const char* pa
+     m.dec.norm_out_w = get("dec.norm_out.weight");
+     m.dec.norm_out_b = get("dec.norm_out.bias");
+     m.dec.prj_w = get("dec.prj.weight");
++    if (tie_output_embedding)
++        m.dec.emb_w = m.dec.prj_w;
+ 
+     m.dec.blocks.resize(hp.n_layers_dec);
+     for (int i = 0; i < hp.n_layers_dec; i++) {
+@@ -927,6 +967,9 @@ static void ggml_matmat_cached(firered_asr_context* ctx, ggml_tensor* weight_w,
+     }
+     auto& g = it->second;
+     ggml_backend_tensor_set(g.inp, input, 0, (size_t)M * K * sizeof(float));
++#ifdef OPT0B_READONLY_WEIGHTS
++    core_sched_prof::audit_f32(g.gf);
++#endif
+     ggml_backend_graph_compute(ctx->backend_cpu, g.gf);
+     ggml_backend_tensor_get(g.out, output, 0, (size_t)M * N * sizeof(float));
+ }
+@@ -1459,8 +1502,12 @@ static void hybrid_encoder(const float* subsampled, int T, int flat_dim, firered
+                 // pos_bias_u/v are stored F16 in the GGUF; q is F32 → cast the
+                 // biases so the broadcast add is a supported same-type op (CPU
+                 // rejects f32+f16; CUDA asserts on the mismatched stride).
+-                ggml_tensor* bu = ggml_cast(ctx0, b.mhsa.pos_bias_u, GGML_TYPE_F32);
+-                ggml_tensor* bv = ggml_cast(ctx0, b.mhsa.pos_bias_v, GGML_TYPE_F32);
++                ggml_tensor* bu = b.mhsa.pos_bias_u;
++                ggml_tensor* bv = b.mhsa.pos_bias_v;
++                if (bu->type != GGML_TYPE_F32)
++                    bu = ggml_cast(ctx0, bu, GGML_TYPE_F32);
++                if (bv->type != GGML_TYPE_F32)
++                    bv = ggml_cast(ctx0, bv, GGML_TYPE_F32);
+                 ggml_tensor* Qu = ggml_add(ctx0, q, ggml_reshape_1d(ctx0, bu, d));
+                 ggml_tensor* Qv = ggml_add(ctx0, q, ggml_reshape_1d(ctx0, bv, d));
+                 // → [head_dim, T, n_head]
+@@ -1985,6 +2032,36 @@ static void conv2d_subsample_cpu(const float* features, int n_frames, int n_mels
+ // non-null, the AR path additionally fills them with one entry per emitted
+ // (non-special) token from the winning beam. CTC-fallback path does not
+ // populate them. Returns nullptr / empty out on failure.
++static bool firered_ctc_logits(struct firered_asr_context* ctx, const std::vector<float>& enc_output, int frames,
++                               std::vector<float>& logits) {
++    firered_bench_stage timer("ctc_projection");
++    auto& m = ctx->model;
++    if (!m.ctc_w)
++        return false;
++    ggml_context* graph = ggml_init({ctx->compute_meta.size(), ctx->compute_meta.data(), true});
++    ggml_cgraph* forward = ggml_new_graph_custom(graph, 256, false);
++    ggml_tensor* input = ggml_new_tensor_2d(graph, GGML_TYPE_F32, m.hp.d_model, frames);
++    ggml_set_input(input);
++    ggml_tensor* output = ggml_mul_mat(graph, m.ctc_w, input);
++    if (m.ctc_b)
++        output = ggml_add(graph, output, m.ctc_b);
++    ggml_set_output(output);
++    ggml_build_forward_expand(forward, output);
++    ggml_backend_sched_reset(ctx->sched);
++    bool ok = ggml_backend_sched_alloc_graph(ctx->sched, forward);
++    if (ok) {
++        ggml_backend_tensor_set(input, enc_output.data(), 0, enc_output.size() * sizeof(float));
++        ok = core_sched_prof::compute(ctx->sched, forward, "firered-asr") == GGML_STATUS_SUCCESS;
++    }
++    if (ok) {
++        logits.resize(static_cast<size_t>(frames) * m.hp.odim);
++        ggml_backend_tensor_get(output, logits.data(), 0, logits.size() * sizeof(float));
++    }
++    ggml_backend_sched_reset(ctx->sched);
++    ggml_free(graph);
++    return ok;
++}
++
+ static char* firered_asr_transcribe_impl(struct firered_asr_context* ctx, const float* samples, int n_samples,
+                                          std::vector<int>* out_token_ids, std::vector<float>* out_token_probs) {
+     if (!ctx || !samples || n_samples <= 0)
+@@ -2059,6 +2136,8 @@ static char* firered_asr_transcribe_impl(struct firered_asr_context* ctx, const
+         hybrid_encoder(subsampled.data(), T_sub, flat_dim, ctx, enc_output);
+     }
+     // enc_output: [T_sub, d_model] row-major
++    if (enc_output.size() != static_cast<size_t>(T_sub) * hp.d_model)
++        return nullptr;
+ 
+     if (ctx->params.verbosity >= 1) {
+         fprintf(stderr, "  enc_out t=0 first 8: [%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f]\n", enc_output[0],
+@@ -2093,7 +2172,9 @@ static char* firered_asr_transcribe_impl(struct firered_asr_context* ctx, const
+         const bool is_lid = (hp.odim <= 256);
+         // ~3-4 BPE tokens per second of audio is typical for ASR.
+         // Cap at T_sub (1 token per subsampled frame) which is already generous.
+-        int max_len = is_lid ? 2 : std::min(T_sub, 150);
++        const bool official_beam = ctx->official_aed_beam && !is_lid;
++        const float smoothing = official_beam ? 1.25f : 1.0f;
++        int max_len = is_lid ? 2 : (official_beam ? T_sub : std::min(T_sub, 150));
+         int beam_size_effective = is_lid ? 1 : std::max(1, ctx->params.beam_size);
+         int d = hp.d_model;
+         int odim = hp.odim;
+@@ -2425,7 +2506,9 @@ static char* firered_asr_transcribe_impl(struct firered_asr_context* ctx, const
+                     fr_vecmat(ctx, blk.mlp_w1, blk.mlp_b1, xn.data(), h_up.data(), d, c.di);
+                     for (int i = 0; i < c.di; i++) {
+                         float v = h_up[i];
+-                        h_up[i] = 0.5f * v * (1.0f + tanhf(0.7978845608f * (v + 0.044715f * v * v * v)));
++                        h_up[i] = official_beam
++                            ? 0.5f * v * (1.0f + erff(0.7071067812f * v))
++                            : 0.5f * v * (1.0f + tanhf(0.7978845608f * (v + 0.044715f * v * v * v)));
+                     }
+                     std::vector<float> mlp_out(d);
+                     fr_vecmat(ctx, blk.mlp_w2, blk.mlp_b2, h_up.data(), mlp_out.data(), c.di, d);
+@@ -2673,7 +2756,9 @@ static char* firered_asr_transcribe_impl(struct firered_asr_context* ctx, const
+                     float* h_up = h_up_batch.data() + a * c.di;
+                     for (int i = 0; i < c.di; i++) {
+                         float v = h_up[i];
+-                        h_up[i] = 0.5f * v * (1.0f + tanhf(0.7978845608f * (v + 0.044715f * v * v * v)));
++                        h_up[i] = official_beam
++                            ? 0.5f * v * (1.0f + erff(0.7071067812f * v))
++                            : 0.5f * v * (1.0f + tanhf(0.7978845608f * (v + 0.044715f * v * v * v)));
+                     }
+                 }
+                 std::vector<float> mlp_out_batch(n_active * d);
+@@ -2696,6 +2781,9 @@ static char* firered_asr_transcribe_impl(struct firered_asr_context* ctx, const
+             for (int a = 0; a < n_active; a++) {
+                 int bi = active_beams[a];
+                 float* logits = logits_batch.data() + a * odim;
++                if (official_beam)
++                    for (int i = 0; i < odim; i++)
++                        logits[i] /= smoothing;
+ 
+                 float mx = logits[0];
+                 for (int i = 1; i < odim; i++)
+@@ -2767,9 +2855,12 @@ static char* firered_asr_transcribe_impl(struct firered_asr_context* ctx, const
+             ggml_free(dec_proj_ctx);
+ 
+         // Select best beam
++        auto rank_score = [&](const beam_hyp& beam) {
++            return official_beam ? beam.score / powf((5.0f + beam.tokens.size()) / 6.0f, 0.6f) : beam.score;
++        };
+         int best_beam = 0;
+         for (int b = 1; b < beam_size; b++)
+-            if (beams[b].score > beams[best_beam].score)
++            if (rank_score(beams[b]) > rank_score(beams[best_beam]))
+                 best_beam = b;
+         auto& tokens = beams[best_beam].tokens;
+         auto& tok_logprobs = beams[best_beam].token_logprobs;
+@@ -2790,7 +2881,8 @@ static char* firered_asr_transcribe_impl(struct firered_asr_context* ctx, const
+             // ASR: decode full token sequence
+             for (int i = 1; i < (int)tokens.size(); i++) {
+                 int tid = tokens[i];
+-                if (tid < (int)m.vocab.size() && tid != hp.pad_id && tid != hp.sos_id && tid != hp.eos_id) {
++                if (tid < (int)m.vocab.size() &&
++                    (official_beam || (tid != hp.pad_id && tid != hp.sos_id && tid != hp.eos_id))) {
+                     std::string piece = m.vocab[tid];
+                     std::string decoded;
+                     for (size_t ci = 0; ci < piece.size(); ci++) {
+@@ -2820,7 +2912,14 @@ static char* firered_asr_transcribe_impl(struct firered_asr_context* ctx, const
+                     tokens.size() > 1 ? (t_dec1 - t_dec0) / 1e3 / (tokens.size() - 1) : 0);
+         }
+ 
+-        if (!result.empty()) {
++        if (ctx->ctc_observer && out_token_ids && !out_token_ids->empty()) {
++            _b_dec.finish();
++            std::vector<float> logits;
++            if (firered_ctc_logits(ctx, enc_output, T_sub, logits))
++                ctx->ctc_observer(logits.data(), T_sub, hp.odim, out_token_ids->data(),
++                                  static_cast<int>(out_token_ids->size()), ctx->ctc_observer_user);
++        }
++        if (!result.empty() || official_beam) {
+             while (!result.empty() && result.front() == ' ')
+                 result.erase(result.begin());
+             while (!result.empty() && result.back() == ' ')
+@@ -2833,48 +2932,12 @@ static char* firered_asr_transcribe_impl(struct firered_asr_context* ctx, const
+     }
+ 
+     // Step 5: CTC head (fallback if no decoder or decoder fails)
+-    struct ggml_init_params gp = {
+-        /*.mem_size   =*/ctx->compute_meta.size(),
+-        /*.mem_buffer =*/ctx->compute_meta.data(),
+-        /*.no_alloc   =*/true,
+-    };
+-    ggml_context* ctx0 = ggml_init(gp);
+-    ggml_cgraph* gf = ggml_new_graph_custom(ctx0, 256, false);
+-
+-    // Input: encoder output [d_model, T_sub] in ggml layout
+-    ggml_tensor* enc_inp = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hp.d_model, T_sub);
+-    ggml_set_name(enc_inp, "enc_output");
+-    ggml_set_input(enc_inp);
+-
+-    ggml_tensor* ctc_logits = ggml_mul_mat(ctx0, m.ctc_w, enc_inp);
+-    if (m.ctc_b)
+-        ctc_logits = ggml_add(ctx0, ctc_logits, m.ctc_b);
+-    ggml_set_name(ctc_logits, "ctc_logits");
+-    ggml_set_output(ctc_logits);
+-    ggml_build_forward_expand(gf, ctc_logits);
+-
+-    ggml_backend_sched_reset(ctx->sched);
+-    if (!ggml_backend_sched_alloc_graph(ctx->sched, gf)) {
+-        fprintf(stderr, "firered_asr: failed to alloc CTC graph\n");
+-        ggml_free(ctx0);
+-        return nullptr;
+-    }
+-
+-    // The enc_output is [T_sub, d_model] row-major (CPU) but ggml expects [d_model, T_sub] col-major
+-    // In ggml col-major: ne[0]=d_model fastest → same memory layout as row-major [T_sub, d_model]
+-    // So we can feed it directly!
+-    ggml_backend_tensor_set(enc_inp, enc_output.data(), 0, T_sub * hp.d_model * sizeof(float));
+-
+-    if (core_sched_prof::compute(ctx->sched, gf, "firered-asr") != GGML_STATUS_SUCCESS) {
++    std::vector<float> logits_data;
++    if (!firered_ctc_logits(ctx, enc_output, T_sub, logits_data)) {
+         fprintf(stderr, "firered_asr: CTC compute failed\n");
+-        ggml_free(ctx0);
+         return nullptr;
+     }
+-
+-    // Read CTC logits and greedy decode
+     int odim = hp.odim;
+-    std::vector<float> logits_data(odim * T_sub);
+-    ggml_backend_tensor_get(ctc_logits, logits_data.data(), 0, odim * T_sub * sizeof(float));
+ 
+     // Greedy CTC: argmax per frame, collapse repeats, remove blanks
+     std::string result;
+@@ -2908,8 +2971,6 @@ static char* firered_asr_transcribe_impl(struct firered_asr_context* ctx, const
+         prev_id = best_id;
+     }
+ 
+-    ggml_free(ctx0);
+-
+     if (ctx->params.verbosity >= 1) {
+         fprintf(stderr, "firered_asr: CTC decoded %d frames → %zu chars\n", T_sub, result.size());
+         // Dump first few CTC predictions for debugging
+diff --git a/src/firered_asr.h b/src/firered_asr.h
+index 47f737f..88ff7ce 100755
+--- a/src/firered_asr.h
++++ b/src/firered_asr.h
+@@ -20,6 +20,14 @@ extern "C" {
+ 
+ struct firered_asr_context;
+ 
++// Optional synchronous observer for pre-softmax logits, row-major [frames, vocab].
++// The data is valid only for the duration of the call.
++typedef void (*firered_asr_ctc_observer)(const float*, int, int, const int*, int, void*);
++void firered_asr_set_ctc_observer(struct firered_asr_context* ctx, firered_asr_ctc_observer observer, void* user);
++void firered_asr_set_official_aed_beam(struct firered_asr_context* ctx);
++typedef void (*firered_asr_phase_observer)(const char*, double, void*);
++void firered_asr_set_phase_observer(firered_asr_phase_observer observer, void* user);
++
+ struct firered_asr_context_params {
+     int n_threads;
+     int verbosity; // 0=silent 1=normal 2=verbose

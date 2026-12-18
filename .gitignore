@@ -1,0 +1,45 @@
+# Runtime, test scratch & private acceptance evidence
+.test-runtime/
+node_modules/
+evidence/
+verification-sandbox/
+release-staging/
+rc13-7-patches/
+*.log
+*.tmp
+*.part
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local credentials, secrets, cookies, databases, media caches
+.env
+.env.*
+*.pem
+*.key
+*.dpapi
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.cookies.txt
+.credentials.yaml
+beijing-workspace.json
+released-scopes.json
+sessions.json
+
+# Media tracks, release archives, optional local ASR binaries & model weights (never commit to Git)
+*.media
+*.wav
+*.m4a
+*.mp4
+*.mkv
+*.webm
+*.zip
+*.gguf
+*.pth
+*.pth.tar
+*.ark
+*.exe
+*.dll
+native/opt0c/build/
+native/CrispASR/

@@ -1,0 +1,22 @@
+# Official DSH NEXT Desktop bundle patch for Zhiyin · Time to Think (dsh-video-v2).
+# Disables dsh-video-storyboard if present in an earlier bundle layer to avoid tool collisions;
+# when dsh-video-storyboard is not installed, Cordis safely ignores the target id.
+- id: dsh-video-storyboard
+  disabled: true
+- insert:
+    - id: dsh-video-v2
+      name: dsh-video-v2
+      config:
+        siteLogin: true
+        visualEvidence:
+          allowImages: true
+          allowPlan: true
+          maxPlanTokens: 1400
+          sites:
+            - bilibili
+            - youtube
+          maxSide: 360
+          maxBytes: 8388608
+          maxWholeBytes: 204800
+          allowWhole: true
+          allowPreroll: true

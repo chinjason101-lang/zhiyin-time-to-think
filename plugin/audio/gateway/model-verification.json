@@ -1,0 +1,58 @@
+{
+  "vad": {
+    "revision": "7990aaccc6b7aec1e527743bd30201f2c4a03b8c",
+    "files": {
+      "cmvn.ark": {
+        "bytes": 1311,
+        "sha256": "c87f6f13edf0f0ec7535ddfc9cc3387d9268cb234b70182d566c5e2edf3ca473",
+        "upstreamDigest": "5b21592ae056b8b11ae23074542a175cdf8160a4",
+        "upstreamMethod": "git"
+      },
+      "model.pth.tar": {
+        "bytes": 2368049,
+        "sha256": "63f4fb1b00a6b8607c118dd48efc18d5e40d67d99b7bf9aa7a8d61540cf23d71",
+        "upstreamDigest": "63f4fb1b00a6b8607c118dd48efc18d5e40d67d99b7bf9aa7a8d61540cf23d71",
+        "upstreamMethod": "sha256"
+      }
+    }
+  },
+  "aed": {
+    "revision": "2304afed56eacfee6256dee5937ed22ffa0b64ec",
+    "files": {
+      "cmvn.ark": {
+        "bytes": 1311,
+        "sha256": "6efba6105429d1630c05d818d956bfe4edfad37a04b3b27bb5a029b9adb37945",
+        "upstreamDigest": "e26b4a310132492d05bfdd506ab3f6bbf89d9059",
+        "upstreamMethod": "git-sha1"
+      },
+      "dict.txt": {
+        "bytes": 79172,
+        "sha256": "1bc613de2112d257e61a349c3e72d1b1a9cf19c33d3ca954197ad2171e5ea07b",
+        "upstreamDigest": "50ac9cbd43d638b58f875e90b118ad8c9be51718",
+        "upstreamMethod": "git-sha1"
+      },
+      "train_bpe1000.model": {
+        "bytes": 251707,
+        "sha256": "473bbc157cb4eade2059b30a3c877a1c29bd50cadbfbed869ae36eeade7fee07",
+        "upstreamDigest": "473bbc157cb4eade2059b30a3c877a1c29bd50cadbfbed869ae36eeade7fee07",
+        "upstreamMethod": "sha256"
+      },
+      "model.pth.tar": {
+        "bytes": 4731558506,
+        "sha256": "4677cbd30988d63ed3e777f6a42a1e5260a3865317f6e15e488bef40954f7054",
+        "upstreamDigest": "4677cbd30988d63ed3e777f6a42a1e5260a3865317f6e15e488bef40954f7054",
+        "upstreamMethod": "sha256"
+      }
+    }
+  },
+  "gguf": {
+    "size": 4731743648,
+    "sha256": "9f37cce94202906a386f8e486aca4c5c7f14b15c8508e4f13ce31327a6d2028d"
+  },
+  "nativeFiles": {
+    "libc++.dll": "952b41b1370ddb5e7299cc9fcefce2ad8c2021409948b057ec4d903c03760b6c",
+    "libomp.dll": "4bb42f6992056941a00c18e5517f7de65f1e01cbf66c8123e2d2ece67e04f648",
+    "libunwind.dll": "8d9f60801f50c0a6cb7beb7fd2e121f98bf39ebe40e6c7e07a8a39fccb817c03",
+    "opt0c_native.exe": "596c4b636edd348923183fff71782ba3856064c0e3e488be7645d9e3451d1163"
+  }
+}
