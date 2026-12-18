@@ -27,7 +27,9 @@ $null = New-Item -ItemType Directory -Force -Path (Join-Path $sandbox 'dsh-home'
 $homeInfo = Resolve-ZhiyinDshHome -DshHome $DshHome -AllowMissing -AllowAmbiguous
 $detectedHome = $homeInfo.path
 
-$pwsh = if ($PwshPath) { $PwshPath } else {
+$pwsh = if ($PwshPath) {
+    if (Test-Path -LiteralPath $PwshPath -PathType Leaf) { (Resolve-Path -LiteralPath $PwshPath).Path } else { $PwshPath }
+} else {
     Find-ZhiyinTool -Name 'pwsh.exe' -DshHome $detectedHome -EnvVar 'ZHIYIN_PWSH_PATH' -ConfigKey 'pwsh' -ExtraDirs @(
         (Join-Path $env:ProgramFiles 'PowerShell\7'),
         (Join-Path $env:ProgramFiles 'PowerShell\7-preview'),
@@ -55,6 +57,22 @@ if (-not $hostMods -and $detectedHome) {
     if (Test-Path -LiteralPath (Join-Path $cand 'zod\package.json') -PathType Leaf) { $hostMods = $cand }
 }
 
+$savedEnv = @{}
+foreach ($envName in @(
+    'DSH_HOME',
+    'TEMP',
+    'TMP',
+    'DSH_VIDEO_SETTINGS_TEST_ROOT',
+    'ZHIYIN_FFMPEG_PATH',
+    'ZHIYIN_FFPROBE_PATH',
+    'ZHIYIN_HOST_MODULES_DIR',
+    'DSH_VIDEO_SETTINGS_TEST_PWSH',
+    'DSH_TEST_CREDENTIAL_PWSH',
+    'ZHIYIN_PWSH_PATH'
+)) {
+    $savedEnv[$envName] = [Environment]::GetEnvironmentVariable($envName, 'Process')
+}
+
 $env:DSH_HOME = Join-Path $sandbox 'dsh-home'
 $env:TEMP = Join-Path $sandbox 'temp'
 $env:TMP = $env:TEMP
@@ -65,6 +83,7 @@ if ($hostMods) { $env:ZHIYIN_HOST_MODULES_DIR = $hostMods }
 if ($pwsh) {
     $env:DSH_VIDEO_SETTINGS_TEST_PWSH = $pwsh
     $env:DSH_TEST_CREDENTIAL_PWSH = $pwsh
+    $env:ZHIYIN_PWSH_PATH = $pwsh
 }
 
 $testFiles = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter $Filter -File | Sort-Object Name | ForEach-Object { $_.FullName })
@@ -82,5 +101,8 @@ try {
         exit $LASTEXITCODE
     }
 } finally {
+    foreach ($entry in $savedEnv.GetEnumerator()) {
+        [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Process')
+    }
     Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue
 }

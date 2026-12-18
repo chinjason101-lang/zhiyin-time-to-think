@@ -14,7 +14,7 @@ import {loadDomainLibraries} from './host/host-libs.mjs';
 import {attachIngress} from './host/ingress.mjs';
 import {collectVideoJob,installTurns,override} from './host/turns.mjs';
 import {inspectRecoveryState} from './host/recovery.mjs';
-import {createFailureNotices,admissionFailureText,missingRecoveryReferenceNotice} from './host/failure-notice.mjs';
+import {createFailureNotices,admissionFailureText,isVideoFailureNotice,missingRecoveryReferenceNotice} from './host/failure-notice.mjs';
 import {reviewedMediaPermit,isReviewedMediaTask,reopenReviewedMedia} from './host/media-recovery.mjs';
 import {beginPilotMedia,abandonUnboundPilot} from './host/media-pilot-journal.mjs';
 import {installVideoTools} from './host/tools.mjs';
@@ -239,7 +239,7 @@ export async function apply(ctx,config={}) {
       if(!cmd)return '';
       const outcome=getCommandOutcome(agent.id,cmd.requestId);
       if(outcome){
-        return `当前消息为知音视频控制指令（${cmd.type}），已由插件程序确定性执行完成。\n执行结果：${outcome.summary}${outcome.nextStep?'\n下一步建议：'+outcome.nextStep:''}\n请直接用 1–3 句简洁回复向用户如实转达上述结果与下一步建议；若下一步建议中包含具体可执行命令、脚本路径或完整任务 ID，请原样保留给用户，不要概括省略。不要调用任何工具，不要尝试通过 shell、搜索或轮询替程序处理任务。`;
+        return `当前消息为知音视频控制指令（${cmd.type}），已由插件程序确定性执行完成。\n执行结果：${outcome.summary}${outcome.nextStep?'\n下一步建议：'+outcome.nextStep:''}\n请直接用 1–3 句简洁回复向用户如实转达上述结果与下一步建议；若下一步建议中包含具体可执行命令、脚本路径、完整任务 ID 或只读与费用核销授权边界，请原样保留给用户，不要概括省略。不要调用任何工具，不要尝试通过 shell、搜索或轮询替程序处理任务。`;
       }
       return `当前消息为知音视频控制指令（${cmd.type}），正由插件程序确定性处理。请简短说明已接收控制指令并直接结束本回合；不要调用任何工具、shell 或轮询。`;
     }}));
@@ -318,7 +318,25 @@ export async function apply(ctx,config={}) {
       try{policy=await operatorConfig();}catch{/* No claim when release policy is unreadable. */}
       return describeAsrCapability({settings,settingsRoot,config:policy,dataRoot,localAsr:runtimeCfg.localAsr,pwshAvailable:settings.pwshAvailable});
     }
-    async function listStatus(agent){
+    function extractTurnSpecifiedTaskId(session){
+      if(!session?.snapshotEvents)return undefined;
+      const events=session.snapshotEvents(Math.max(0,session.inheritedEventCount??0));
+      let lastTurnIdx=-1;
+      for(let i=events.length-1;i>=0;i--){
+        if(events[i]?.type==='turn/start'){lastTurnIdx=i;break;}
+      }
+      const turnUsers=(lastTurnIdx>=0?events.slice(lastTurnIdx+1):events)
+        .filter(e=>e?.type==='user/message'&&e.data?.source?.kind==='user'&&!isVideoFailureNotice(e.data));
+      const ids=new Set();
+      for(const ev of turnUsers){
+        for(const block of ev.data?.content??[]){
+          if(block?.type!=='text'||typeof block.text!=='string')continue;
+          for(const m of block.text.matchAll(/\b([0-9a-f]{64})\b/gi))ids.add(m[1].toLowerCase());
+        }
+      }
+      return ids.size===1?[...ids][0]:undefined;
+    }
+    async function listStatus(agent,options){
       const scope=agent&&await authority.identify(agent.session);
       if(!scope)throw Error('此会话未通过原工作区的视频授权。');
       const plans=db.prepare('SELECT request,scope,plan FROM plans WHERE session=? ORDER BY rowid DESC LIMIT 20').all(agent.id);
@@ -347,18 +365,75 @@ export async function apply(ctx,config={}) {
       try{
         const rec=inspectRecoveryState(dataRoot);
         if(rec.needsReconciliation){
+          const pausedTasks=status.flatMap(b=>b.tasks)
+            .filter(t=>!t.stopped&&t.delivery==='pending'&&t.phases?.media==='ready'&&t.phases?.l0==='failed');
+          const pausedSummary=pausedTasks.map(t=>({
+            id:t.id,
+            delivery:t.delivery,
+            phases:t.phases,
+            completedWindows:t.transcription?.providerCompletedWindows??0,
+            reservedWindows:t.transcription?.reservedWindows??0,
+          }));
+          const rawArgTaskId=typeof options?.taskId==='string'&&options.taskId.trim()?options.taskId.trim():undefined;
+          const explicitTaskId=rawArgTaskId!==undefined
+            ? (/^[0-9a-f]{64}$/i.test(rawArgTaskId)?rawArgTaskId.toLowerCase():'__invalid__')
+            : extractTurnSpecifiedTaskId(agent.session);
+          const matchedExplicit=explicitTaskId&&explicitTaskId!=='__invalid__'
+            ? pausedTasks.find(t=>t.id===explicitTaskId)
+            : undefined;
+          let targetTaskId='';
+          let ambiguousTaskIds=[];
+          let selectionMode='none';
+          let selectionGuidance;
+          if(explicitTaskId){
+            if(matchedExplicit){
+              selectionMode='explicit';
+              targetTaskId=matchedExplicit.id;
+            }else{
+              selectionMode='explicit-not-eligible';
+              if(pausedTasks.length>1)ambiguousTaskIds=pausedTasks.map(t=>t.id);
+              selectionGuidance=pausedTasks.length===0
+                ? '指定的任务不属于当前会话或未处于可恢复暂停状态，且当前会话无其他符合条件的暂停任务；未自动选择任何任务。'
+                : pausedTasks.length===1
+                  ? '指定的任务不属于当前会话或未处于可恢复暂停状态；未自动代选其他任务。如需恢复本会话已有暂停任务，请由用户明确确认其完整 64 位任务 ID。'
+                  : '指定的任务不属于当前会话或未处于可恢复暂停状态；当前会话存在多个其他暂停任务，请向用户列出各候选任务的完整 64 位任务 ID 并由用户明确选择，切勿擅自选定。';
+            }
+          }else if(pausedTasks.length===1){
+            selectionMode='single';
+            targetTaskId=pausedTasks[0].id;
+          }else if(pausedTasks.length>1){
+            selectionMode='ambiguous';
+            ambiguousTaskIds=pausedTasks.map(t=>t.id);
+            selectionGuidance=`当前会话存在 ${pausedTasks.length} 个符合条件的暂停视频任务且尚未明确指定，程序未自动选择任一任务。请向用户展示各暂停任务的完整 64 位任务 ID 与当前状态，由用户明确指定目标任务后再使用「继续视频任务 <完整64位任务ID>」${runtimeCfg.localAsr.ready?'或「改用本地继续视频任务 <完整64位任务ID>」':''}。`;
+          }else{
+            selectionMode='none';
+            selectionGuidance='当前会话无处于“媒体就绪且转写暂停”状态的可恢复任务；仅提供只读状态核对命令，未自动选择或生成任务续办指令。';
+          }
           recoverySummary={
             fenceActive:rec.fenceActive,
             pendingCount:rec.pendingAttempts.length,
             unconfirmedCount:rec.unconfirmedJobs.length,
             incompleteReconciliationsCount:rec.incompleteReconciliations.length,
             readOnlyStatusCommand:recoverStatusCmd,
-            operatorPolicy:'仅允许只读查看；任何账单核销都必须由用户亲自核对服务商账单后显式授权执行。',
+            operatorPolicy:'只读状态检查可由 Agent 执行；任何账单核销都必须由用户亲自核对服务商账单后显式授权确认，Agent 不得擅自核销。',
+            selectionMode,
+            pausedTaskCount:pausedTasks.length,
+            ...(pausedSummary.length>0&&{pausedTasks:pausedSummary}),
+            ...(targetTaskId&&{
+              targetTaskId,
+              resumeCommand:`继续视频任务 ${targetTaskId}`,
+              ...(runtimeCfg.localAsr.ready&&{switchLocalCommand:`改用本地继续视频任务 ${targetTaskId}`}),
+            }),
+            ...(selectionGuidance&&{selectionGuidance}),
           };
-          const pausedTasks=status.flatMap(b=>b.tasks).filter(t=>!t.stopped&&t.phases?.media==='ready'&&t.phases?.l0==='failed');
-          recoveryHints.set(agent,{turn:turnOf(agent),key:`status:${turnOf(agent)}`,recoverStatusCmd,
-            taskId:pausedTasks.length===1?pausedTasks[0].id:(pausedTasks[0]?.id??''),
-            localAsrReady:runtimeCfg.localAsr.ready});
+          recoveryHints.set(agent,{
+            turn:turnOf(agent),
+            key:`status:${turnOf(agent)}`,
+            recoverStatusCmd,
+            taskId:targetTaskId,
+            ambiguousTaskIds,
+            localAsrReady:runtimeCfg.localAsr.ready,
+          });
         }
       }catch{/* Read-only recovery inspection is advisory. */}
       return {batches:status,capabilities:await listCapabilities(agent),...(!scope.nativeOrdinary&&{daily:dailyCloudUsage(dataRoot)}),
@@ -837,12 +912,32 @@ export async function apply(ctx,config={}) {
             }
           }
           const matches=rows().filter(b=>batchIsBound(scope,b)).flatMap(b=>b.tasks
-            .filter(t=>!stopped(t)&&t.phases.media.status==='ready'&&t.phases.l0.status==='failed'&&(!plan.taskId||t.id===plan.taskId))
+            .filter(t=>!stopped(t)&&t.delivery.state==='pending'&&t.phases.media.status==='ready'&&t.phases.l0.status==='failed'&&(!plan.taskId||t.id===plan.taskId))
             .map(t=>({b,t})));
           if(matches.length!==1){
             log('owner-resume-no-unique-task');
+            if(matches.length===0){
+              return recordCommandOutcome(scope.sessionId,requestId,{type:plan.type,status:'no-unique-task',
+                summary:'当前会话未找到处于“媒体就绪且转写暂停”状态的可续办视频任务。'});
+            }
+            const candidates=matches.map(({b,t})=>{
+              const savedPlan=planOf(b);
+              const savedScope=savedPlan?JSON.parse(savedPlan.scope):scope;
+              const tr=transcriptionProgress(dataRoot,t,savedScope);
+              return `${t.id}（已完成云端切片 ${tr?.providerCompletedWindows??0} 片${tr?.reservedWindows?`，挂起 ${tr.reservedWindows} 片`:''}）`;
+            });
+            let recNeeded=false;
+            try{recNeeded=inspectRecoveryState(dataRoot).needsReconciliation;}catch{/* advisory */}
+            const nextStep=recNeeded
+              ? `请明确指定要操作的完整 64 位任务 ID，切勿自动代选。可选操作：1）运行只读命令 ${recoverStatusCmd}（Agent 可执行只读状态检查，实际费用核销须由您核对服务商账单后亲自确认）后再发「继续视频任务 <完整64位任务ID>」；${runtimeCfg.localAsr.ready?'2）或发「改用本地继续视频任务 <完整64位任务ID>」零云费复用已保全音轨。':'2）或暂时搁置，不产生新费用。'}`
+              : `请明确指定要操作的完整 64 位任务 ID，发送「继续视频任务 <完整64位任务ID>」${runtimeCfg.localAsr.ready?'或「改用本地继续视频任务 <完整64位任务ID>」':''}。`;
+            if(recNeeded){
+              const liveAgent=ctx.agents.get(scope.sessionId);
+              if(liveAgent)recoveryHints.set(liveAgent,{turn:turnOf(liveAgent),key:`cmd:${requestId}`,recoverStatusCmd,taskId:'',ambiguousTaskIds:matches.map(({t})=>t.id),localAsrReady:runtimeCfg.localAsr.ready});
+            }
             return recordCommandOutcome(scope.sessionId,requestId,{type:plan.type,status:'no-unique-task',
-              summary:matches.length===0?'当前会话未找到处于“媒体就绪且转写暂停”状态的可续办视频任务。':'当前会话存在多个暂停任务，请指定具体 64 位任务 ID。'});
+              summary:`当前会话存在 ${matches.length} 个符合条件的暂停任务，未自动选择任一任务：${candidates.join('；')}。`,
+              nextStep});
           }
           const {b,t}=matches[0];
           const savedPlan=planOf(b);
@@ -872,7 +967,7 @@ export async function apply(ctx,config={}) {
               : (runtimeCfg.localAsr.ready ? `可尝试发送「改用本地继续视频任务 ${t.id}」复用已保全音轨。` : '请检查网络、预算及任务状态后再试。');
             if(pendingBlock){
               const liveAgent=ctx.agents.get(scope.sessionId);
-              if(liveAgent)recoveryHints.set(liveAgent,{turn:turnOf(liveAgent),key:`cmd:${requestId}`,recoverStatusCmd,taskId:t.id,localAsrReady:runtimeCfg.localAsr.ready});
+              if(liveAgent)recoveryHints.set(liveAgent,{turn:turnOf(liveAgent),key:`cmd:${requestId}`,recoverStatusCmd,taskId:t.id,ambiguousTaskIds:[],localAsrReady:runtimeCfg.localAsr.ready});
             }
             return recordCommandOutcome(scope.sessionId,requestId,{type:plan.type,status:'blocked',summary,nextStep});
           }
@@ -911,8 +1006,14 @@ export async function apply(ctx,config={}) {
           }
           if(matches.length!==1){
             log('owner-switch-local-no-unique-task');
+            if(matches.length===0){
+              return recordCommandOutcome(scope.sessionId,requestId,{type:plan.type,status:'no-unique-task',
+                summary:'当前会话未找到可切换至本地 ASR 的暂停视频任务（需已保全音轨且转写暂停）。'});
+            }
+            const ids=matches.map(({t})=>t.id).join('、');
             return recordCommandOutcome(scope.sessionId,requestId,{type:plan.type,status:'no-unique-task',
-              summary:matches.length===0?'当前会话未找到可切换至本地 ASR 的暂停视频任务（需已保全音轨且转写暂停）。':'当前会话存在多个暂停任务，请指定具体 64 位任务 ID。'});
+              summary:`当前会话存在 ${matches.length} 个暂停任务，未自动选择任一任务：${ids}。`,
+              nextStep:'请明确指定完整 64 位任务 ID，发送「改用本地继续视频任务 <完整64位任务ID>」。'});
           }
           const {b,t}=matches[0];
           const agent=ctx.agents.get(scope.sessionId);

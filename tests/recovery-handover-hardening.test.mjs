@@ -366,6 +366,7 @@ async function createHostFixture({ localReady = false, handoverCheckpoint } = {}
     const handlers = new Map();
     const guards = [];
     const prompts = [];
+    const registeredTools = new Map();
     const emit = (name, ...args) => { for (const fn of handlers.get(name) ?? []) fn(...args); };
     const runPreStep = async payload => {
       const list = handlers.get('agent/pre-step') ?? [];
@@ -410,7 +411,10 @@ async function createHostFixture({ localReady = false, handoverCheckpoint } = {}
       },
       get: k => k === 'sessionController' ? controller : k === 'agentPresets' ? { presetForSession: () => 'standard' } : undefined,
       tools: {
-        register: () => () => {},
+        register: def => {
+          if (def?.name) registeredTools.set(def.name, def);
+          return () => { if (def?.name) registeredTools.delete(def.name); };
+        },
         definitions: () => ['video_help','video_locate','video_prefetch','video_probe','video_report','video_status','video_storyboard','video_subtitles','video_zoom'].map(name => ({ name })),
         guard: fn => { guards.push(fn); return () => {}; },
         async resolve({ agent }) {
@@ -498,8 +502,33 @@ async function createHostFixture({ localReady = false, handoverCheckpoint } = {}
       return { reqId, turn, msg, visibleTools, promptBeforePreStep, promptAfterPreStep, guardResult, concludeCalls };
     }
 
+    async function runStatusTurn(sid, { userText = '查看一下视频任务状态', statusArgs = {}, assistantReplyText = null, emitTurnEnd = true } = {}) {
+      currentTurn++;
+      const turn = currentTurn;
+      const agent = agentsMap.get(sid);
+      const s = sessionsMap.get(sid);
+      const msg = { id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: randomUUID(), principal: { kind: 'owner' } }, content: [{ type: 'text', text: userText }] };
+      s.obj.append('turn/start', { turn });
+      const userEv = s.obj.append('user/message', msg);
+      emit('session/event', s.obj, userEv);
+      const statusTool = registeredTools.get('video_status');
+      assert.ok(statusTool, 'video_status tool must be registered');
+      const rawRes = await statusTool.execute(statusArgs, { agent, signal: new AbortController().signal });
+      const statusData = JSON.parse(rawRes.text);
+      if (typeof assistantReplyText === 'string') {
+        const assistEv = s.obj.append('assistant/message', { turn, step: 1, message: { id: randomUUID(), role: 'assistant', content: [{ type: 'text', text: assistantReplyText }] } });
+        emit('session/event', s.obj, assistEv);
+      }
+      if (emitTurnEnd) {
+        const endEv = s.obj.append('turn/end', { turn, reason: { kind: 'completed' } });
+        emit('session/event', s.obj, endEv);
+        await new Promise(r => setTimeout(r, 40));
+      }
+      return { turn, statusData };
+    }
+
     return {
-      ctx, controller, prompts, guards, emit, sendInRealLoopOrder,
+      ctx, controller, prompts, guards, emit, registeredTools, sendInRealLoopOrder, runStatusTurn,
       restoreEnv() {
         if (prevHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevHome;
         if (prevMods === undefined) delete process.env.ZHIYIN_HOST_MODULES_DIR; else process.env.ZHIYIN_HOST_MODULES_DIR = prevMods;
@@ -511,10 +540,10 @@ async function createHostFixture({ localReady = false, handoverCheckpoint } = {}
     };
   }
 
-  function seedPausedCloudTask(sid, ctx) {
+  function seedPausedCloudTask(sid, ctx, { videoId = '4QO1Io4IrOE', completedWindows = 0 } = {}) {
     const reqId = randomUUID();
     const msgId = randomUUID();
-    const url = 'https://www.youtube.com/watch?v=4QO1Io4IrOE';
+    const url = `https://www.youtube.com/watch?v=${videoId}`;
     const owner = videoBatchOwner({ workspaceId: wsId, sessionId: sid, messageId: msgId, kind: 'ordinary', requestId: reqId });
     const batchId = sha256(JSON.stringify(['video-batch/r1', sid, msgId]));
     const taskId = sha256(JSON.stringify(['video-task/1', batchId, 0]));
@@ -524,11 +553,11 @@ async function createHostFixture({ localReady = false, handoverCheckpoint } = {}
     mkdirSync(taskDir, { recursive: true });
     mkdirSync(gwDir, { recursive: true });
     const audioPath = join(taskDir, 'track-preserved.media');
-    const audioBytes = Buffer.from('preserved-youtube-audio-bytes-for-handover');
+    const audioBytes = Buffer.from(`preserved-youtube-audio-bytes-for-handover-${videoId}`);
     writeFileSync(audioPath, audioBytes);
     const sourceObj = {
       path: audioPath, sha256: sha256(audioBytes), bytes: audioBytes.length,
-      kind: 'encoded-track', identity: { platform: 'youtube', objectId: '4QO1Io4IrOE' },
+      kind: 'encoded-track', identity: { platform: 'youtube', objectId: videoId },
       durationSeconds: 4176, usedLogin: false, accountState: 'anonymous',
     };
     const sourcePath = join(taskDir, 'source.json');
@@ -537,14 +566,15 @@ async function createHostFixture({ localReady = false, handoverCheckpoint } = {}
     writeFileSync(join(gwDir, 'admission-blocked.json'), JSON.stringify({ at: new Date().toISOString(), reason: 'unconfirmed Gateway settlement' }) + '\n');
 
     const db = new DatabaseSync(join(dataRoot, 'control.sqlite'));
-    const epoch = randomUUID();
-    db.prepare('INSERT OR REPLACE INTO scope_epoch VALUES(?,?)').run(sid, epoch);
+    const existingEpoch = db.prepare('SELECT epoch FROM scope_epoch WHERE session=?').get(sid)?.epoch;
+    const epoch = existingEpoch ?? randomUUID();
+    if (!existingEpoch) db.prepare('INSERT OR REPLACE INTO scope_epoch VALUES(?,?)').run(sid, epoch);
     const auth = createAuthority(ctx, undefined, { home: homeDir, pluginRoot: join(repoRoot, 'plugin') });
     const liveScope = auth.identify(sessionsMap.get(sid).obj);
     assert.ok(liveScope, 'Seeded session must pass live authority.identify');
     const scopeObj = { ...liveScope, epoch };
     const planObj = {
-      links: [url], preferred: 'Cloud', explicitLocal: false, privacy: 'policy_required',
+      links: [url], items: [{ index: 0, status: 'accepted' }], preferred: 'Cloud', explicitLocal: false, privacy: 'policy_required',
       route: { route: 'Cloud' }, inlineReport: true, cloudMode: 'daily', cloudWindowId: 'bailian-daily-2026-12-16',
     };
     const chosen = agentsMap.get(sid).modelSelection;
@@ -565,7 +595,7 @@ async function createHostFixture({ localReady = false, handoverCheckpoint } = {}
         delivery: { key: sha256('del-' + taskId), state: 'pending', attempts: 0 },
       }],
     });
-    return { batchId, taskId, audioPath, fencePath: join(gwDir, 'admission-blocked.json') };
+    return { batchId, taskId, audioPath, fencePath: join(gwDir, 'admission-blocked.json'), completedWindows };
   }
 
   return {
@@ -869,14 +899,40 @@ test('self-contained plugin/scripts/recover-task.ps1 & open-settings.ps1 work st
   }
 });
 
-test('HF1-7: deterministic recovery-reference fallback triggers ONLY when model omits exact command or full task ID', () => {
+test('HF1-7 / HF2-1: deterministic recovery-reference fallback validates command, resume, local-switch, auth boundary, multi-task ambiguity, and no-task fallback', () => {
   const cmd = 'powershell -ExecutionPolicy Bypass -File "C:\\plugin\\scripts\\recover-task.ps1" -DshHome "C:\\dsh-home" -Status';
   const taskId = 'a'.repeat(64);
-  // 1. Model included exact command AND full 64-char task ID -> zero redundant fallback notice
-  const completeReply = `请运行 \`${cmd}\` 核对账单，完成后发「继续视频任务 ${taskId}」或「改用本地继续视频任务 ${taskId}」。`;
+  const taskId2 = 'b'.repeat(64);
+
+  // 1. Truly complete single-task reply (localAsrReady=true) -> zero redundant fallback notice
+  const completeReply = `请运行 \`${cmd}\`（仅只读查看，Agent 可代查只读状态；实际费用核销必须由您核对账单后亲自确认），完成后发「继续视频任务 ${taskId}」或「改用本地继续视频任务 ${taskId}」。`;
   assert.equal(missingRecoveryReferenceNotice({ assistantText: completeReply, recoverStatusCmd: cmd, taskId, localAsrReady: true }), null);
 
-  // 2. Model summarized command as "运行恢复脚本" -> deterministic fallback appended with exact command, full task ID & auth boundary
+  // 2. Model includes exact command AND bare taskId, but omits resume command -> MUST trigger
+  const bareIdOnly = `任务 ${taskId} 暂停，请运行 \`${cmd}\`（只读查看，费用核销须由您亲自确认）。`;
+  const fbBare = missingRecoveryReferenceNotice({ assistantText: bareIdOnly, recoverStatusCmd: cmd, taskId, localAsrReady: false });
+  assert.ok(fbBare, 'Fallback must trigger when resume command is omitted even if bare taskId is present');
+  assert.ok(fbBare.includes(`继续视频任务 ${taskId}`));
+
+  // 3. localAsrReady=true, model has command + resume + auth boundary, but omits local-switch command -> MUST trigger
+  const missingLocalSwitch = `请运行 \`${cmd}\`（只读查看，实际费用核销须由您亲自确认），完成后发「继续视频任务 ${taskId}」。`;
+  const fbLocal = missingRecoveryReferenceNotice({ assistantText: missingLocalSwitch, recoverStatusCmd: cmd, taskId, localAsrReady: true });
+  assert.ok(fbLocal, 'Fallback must trigger when localAsrReady=true and switch-local command is omitted');
+  assert.ok(fbLocal.includes(`改用本地继续视频任务 ${taskId}`));
+  // Same reply when localAsrReady=false -> complete, zero redundant notice
+  assert.equal(missingRecoveryReferenceNotice({ assistantText: missingLocalSwitch, recoverStatusCmd: cmd, taskId, localAsrReady: false }), null);
+
+  // 4. Model has command + resume + local-switch, but omits read-only or user-confirmed reconciliation auth boundary -> MUST trigger
+  const missingReadOnlyBoundary = `请运行 \`${cmd}\` 核对账单，经您明确授权核销后再发「继续视频任务 ${taskId}」或「改用本地继续视频任务 ${taskId}」。`;
+  const fbNoReadOnly = missingRecoveryReferenceNotice({ assistantText: missingReadOnlyBoundary, recoverStatusCmd: cmd, taskId, localAsrReady: true });
+  assert.ok(fbNoReadOnly, 'Fallback must trigger when read-only boundary is omitted');
+  assert.match(fbNoReadOnly, /只读.*Agent.*核销.*亲自确认/s);
+
+  const missingUserConfirmBoundary = `请运行 \`${cmd}\` 只读查看后直接核销，再发「继续视频任务 ${taskId}」或「改用本地继续视频任务 ${taskId}」。`;
+  const fbNoConfirm = missingRecoveryReferenceNotice({ assistantText: missingUserConfirmBoundary, recoverStatusCmd: cmd, taskId, localAsrReady: true });
+  assert.ok(fbNoConfirm, 'Fallback must trigger when user-confirmed reconciliation boundary is omitted');
+
+  // 5. Model summarized command as "运行恢复脚本" -> deterministic fallback appended with all required fields
   const omittedCmdReply = `请先运行恢复脚本核对账单，再发「继续视频任务 ${taskId}」。`;
   const fb1 = missingRecoveryReferenceNotice({ assistantText: omittedCmdReply, recoverStatusCmd: cmd, taskId, localAsrReady: true });
   assert.ok(fb1, 'Fallback notice must trigger when recoverStatusCmd is omitted');
@@ -884,16 +940,38 @@ test('HF1-7: deterministic recovery-reference fallback triggers ONLY when model 
   assert.ok(fb1.includes(`继续视频任务 ${taskId}`), 'Fallback must include full 64-char resume command');
   assert.ok(fb1.includes(`改用本地继续视频任务 ${taskId}`), 'Fallback must include full 64-char switch-local command');
   assert.match(fb1, /只读.*Agent.*核销.*亲自确认/s, 'Fallback must preserve read-only vs user-confirmed reconciliation boundary');
+  // Idempotency: feeding generated fallback back returns null
+  assert.equal(missingRecoveryReferenceNotice({ assistantText: fb1, recoverStatusCmd: cmd, taskId, localAsrReady: true }), null);
 
-  // 3. Model truncated task ID to prefix -> deterministic fallback triggers even if command was present
-  const truncatedIdReply = `请运行 ${cmd}，再发「继续视频任务 aaaaaaaa...」。`;
+  // 6. Model truncated task ID to prefix -> deterministic fallback triggers; does not suggest local when localAsrReady=false
+  const truncatedIdReply = `请运行 ${cmd}（只读查询，核销须由您亲自确认），再发「继续视频任务 aaaaaaaa...」。`;
   const fb2 = missingRecoveryReferenceNotice({ assistantText: truncatedIdReply, recoverStatusCmd: cmd, taskId, localAsrReady: false });
   assert.ok(fb2, 'Fallback notice must trigger when full 64-char taskId is omitted');
-  assert.ok(fb2.includes(taskId));
+  assert.ok(fb2.includes(`继续视频任务 ${taskId}`));
   assert.ok(!fb2.includes('改用本地继续视频任务'), 'Must not suggest local ASR when localAsrReady=false');
+
+  // 7. Multi-task ambiguity: auto-picking only the first task MUST trigger neutral multi-task guidance listing all candidates
+  const biasedMultiReply = `当前有多个暂停任务（${taskId} 与 ${taskId2}），请运行 \`${cmd}\`（只读查看，核销须由您亲自确认），然后发「继续视频任务 ${taskId}」或「改用本地继续视频任务 ${taskId}」。`;
+  const fbMulti = missingRecoveryReferenceNotice({ assistantText: biasedMultiReply, recoverStatusCmd: cmd, taskId: '', ambiguousTaskIds: [taskId, taskId2], localAsrReady: true });
+  assert.ok(fbMulti, 'Fallback must trigger when model arbitrarily picks one task out of multiple paused tasks');
+  assert.ok(fbMulti.includes(taskId) && fbMulti.includes(taskId2), 'Multi-task fallback must list all candidate task IDs');
+  assert.ok(!fbMulti.includes(`继续视频任务 ${taskId}`), 'Multi-task fallback must never auto-pick a specific task command');
+  assert.ok(!fbMulti.includes(`改用本地继续视频任务 ${taskId}`), 'Multi-task fallback must never auto-pick a specific local-switch command');
+  assert.equal(missingRecoveryReferenceNotice({ assistantText: fbMulti, recoverStatusCmd: cmd, taskId: '', ambiguousTaskIds: [taskId, taskId2], localAsrReady: true }), null);
+
+  // Neutral complete multi-task reply -> zero redundant notice
+  const neutralMultiReply = `当前存在多个暂停任务，请明确指定任务 ID：\n- ${taskId}\n- ${taskId2}\n可先运行 \`${cmd}\`（只读查看，实际费用核销须由您亲自确认），选定后发送「继续视频任务 <完整64位任务ID>」或「改用本地继续视频任务 <完整64位任务ID>」。`;
+  assert.equal(missingRecoveryReferenceNotice({ assistantText: neutralMultiReply, recoverStatusCmd: cmd, taskId: '', ambiguousTaskIds: [taskId, taskId2], localAsrReady: true }), null);
+
+  // 8. No eligible paused task in session -> only checks read-only command & auth boundary, never fabricates a task resume command
+  const fbNoTask = missingRecoveryReferenceNotice({ assistantText: '当前有未结算锁，请检查。', recoverStatusCmd: cmd, taskId: '', ambiguousTaskIds: [], localAsrReady: true });
+  assert.ok(fbNoTask);
+  assert.ok(fbNoTask.includes(cmd));
+  assert.ok(!fbNoTask.includes('继续视频任务 '));
+  assert.equal(missingRecoveryReferenceNotice({ assistantText: fbNoTask, recoverStatusCmd: cmd, taskId: '', ambiguousTaskIds: [], localAsrReady: true }), null);
 });
 
-test('HF1-8: plugin turn/end loop deterministically appends recovery notice ONLY when model omits command or full task ID', async () => {
+test('HF1-8: plugin turn/end loop deterministically appends recovery notice ONLY when model omits required command, full ID, or auth boundary', async () => {
   const fx = await createHostFixture({ localReady: true });
   let host;
   try {
@@ -903,7 +981,7 @@ test('HF1-8: plugin turn/end loop deterministically appends recovery notice ONLY
     const expectedCmd = `powershell -ExecutionPolicy Bypass -File "${recoverScript}" -DshHome "${fx.homeDir}" -Status`;
     const sess = host.ctx.sessions.get(fx.sessionA);
 
-    // 1. Model omits command and truncates ID -> plugin deterministically appends notice with exact command & full task ID
+    // 1. Model omits command and truncates ID -> plugin deterministically appends notice with exact command, full task ID & auth boundary
     await host.sendInRealLoopOrder(fx.sessionA, `继续视频任务 ${taskId}`, {
       assistantReplyText: `任务 ${taskId.slice(0, 8)}... 处于保护状态，请先运行恢复脚本核对账单。`,
     });
@@ -915,15 +993,171 @@ test('HF1-8: plugin turn/end loop deterministically appends recovery notice ONLY
     assert.ok(noticeText.includes(`改用本地继续视频任务 ${taskId}`), 'Appended notice must contain full 64-char switch-local command');
     assert.match(noticeText, /只读.*Agent.*核销.*亲自确认/s);
 
-    // 2. Model includes exact command AND full 64-char task ID -> ZERO extra fallback notice appended
+    // 2. Model includes command + full task IDs + read-only/user-confirm auth boundary -> ZERO extra fallback notice appended
     await host.sendInRealLoopOrder(fx.sessionA, `继续视频任务 ${taskId}`, {
-      assistantReplyText: `请运行 \`${expectedCmd}\` 核对账单，完成后发「继续视频任务 ${taskId}」或「改用本地继续视频任务 ${taskId}」。`,
+      assistantReplyText: `请运行 \`${expectedCmd}\`（仅只读查看，Agent 可代查只读状态；实际费用核销须由您核对账单后亲自确认），完成后发「继续视频任务 ${taskId}」或「改用本地继续视频任务 ${taskId}」。`,
     });
     const noticesAfterComplete = sess.snapshotEvents(0).filter(e => e.type === 'user/message' && e.data?.source?.kind === 'dsh-video-v2-failure');
-    assert.equal(noticesAfterComplete.length, 1, 'Must NOT append duplicate notice when model already included verbatim command & full ID');
+    assert.equal(noticesAfterComplete.length, 1, 'Must NOT append duplicate notice when model already included complete commands & auth boundary');
+
+    // 3. Model includes command + bare task ID + resume, but omits switch-local & auth boundary -> appends 2nd deterministic notice
+    await host.sendInRealLoopOrder(fx.sessionA, `继续视频任务 ${taskId}`, {
+      assistantReplyText: `请运行 \`${expectedCmd}\` 后发「继续视频任务 ${taskId}」。`,
+    });
+    const noticesAfterPartial = sess.snapshotEvents(0).filter(e => e.type === 'user/message' && e.data?.source?.kind === 'dsh-video-v2-failure');
+    assert.equal(noticesAfterPartial.length, 2, 'Must append deterministic notice when switch-local command or auth boundary is missing');
   } finally {
     await host?.dispose();
     host?.restoreEnv();
     fx.cleanup();
+  }
+});
+
+test('HF2-2: video_status and resume-video-task handle single, multi-paused, explicitly specified, cross-session, and no-eligible-task scenarios without auto-selecting', async () => {
+  const fx = await createHostFixture({ localReady: true });
+  let host;
+  try {
+    host = await fx.boot();
+    const recoverScript = join(repoRoot, 'plugin', 'scripts', 'recover-task.ps1');
+    const expectedCmd = `powershell -ExecutionPolicy Bypass -File "${recoverScript}" -DshHome "${fx.homeDir}" -Status`;
+    const sessA = host.ctx.sessions.get(fx.sessionA);
+    const sessB = host.ctx.sessions.get(fx.sessionB);
+    const getNotices = sess => sess.snapshotEvents(0).filter(e => e.type === 'user/message' && e.data?.source?.kind === 'dsh-video-v2-failure');
+
+    // --- Scenario 1: Single paused task in Session A ---
+    const t1 = fx.seedPausedCloudTask(fx.sessionA, host.ctx, { videoId: 'VID_SINGLE_01' });
+    const singleRun = await host.runStatusTurn(fx.sessionA, {
+      userText: '帮我查下当前任务状态',
+      assistantReplyText: `任务 ${t1.taskId} 已暂停，请运行恢复脚本。`,
+    });
+    assert.equal(singleRun.statusData.recovery.selectionMode, 'single');
+    assert.equal(singleRun.statusData.recovery.targetTaskId, t1.taskId);
+    assert.equal(singleRun.statusData.recovery.resumeCommand, `继续视频任务 ${t1.taskId}`);
+    assert.equal(singleRun.statusData.recovery.switchLocalCommand, `改用本地继续视频任务 ${t1.taskId}`);
+    assert.equal(getNotices(sessA).length, 1);
+    assert.ok(getNotices(sessA)[0].data.content[0].text.includes(`继续视频任务 ${t1.taskId}`));
+
+    // --- Scenario 2: Zero eligible paused tasks in Session B (strict session isolation) ---
+    const emptyB = await host.runStatusTurn(fx.sessionB, {
+      userText: '查下我的视频任务状态',
+      assistantReplyText: '当前有挂起账单，请核对。',
+    });
+    assert.equal(emptyB.statusData.batches.length, 0);
+    assert.equal(emptyB.statusData.recovery.selectionMode, 'none');
+    assert.equal(emptyB.statusData.recovery.pausedTaskCount, 0);
+    assert.equal(emptyB.statusData.recovery.targetTaskId, undefined);
+    assert.equal(emptyB.statusData.recovery.resumeCommand, undefined);
+    assert.equal(getNotices(sessB).length, 1);
+    const noticeB = getNotices(sessB)[0].data.content[0].text;
+    assert.ok(noticeB.includes(expectedCmd), 'Session B fallback must include read-only status command');
+    assert.ok(!noticeB.includes(t1.taskId), 'Session B must NEVER leak Session A task ID');
+    assert.ok(!noticeB.includes('继续视频任务 '), 'Zero-task session must not fabricate resume command');
+
+    // Cross-session explicit request in Session B referencing Session A's taskId -> denied & isolated
+    const crossB = await host.runStatusTurn(fx.sessionB, {
+      userText: `查看任务 ${t1.taskId}`,
+      statusArgs: { taskId: t1.taskId },
+      assistantReplyText: `请运行 \`${expectedCmd}\`（只读查看，费用核销须由您亲自确认）。`,
+    });
+    assert.equal(crossB.statusData.recovery.selectionMode, 'explicit-not-eligible');
+    assert.equal(crossB.statusData.recovery.targetTaskId, undefined);
+    assert.equal(crossB.statusData.recovery.pausedTaskCount, 0);
+
+    // --- Scenario 3: Multiple paused tasks in Session A (unambiguous refusal to auto-pick) ---
+    const t2 = fx.seedPausedCloudTask(fx.sessionA, host.ctx, { videoId: 'VID_MULTI_02' });
+    assert.notEqual(t1.taskId, t2.taskId);
+    const noticesBeforeMulti = getNotices(sessA).length;
+    const multiRun = await host.runStatusTurn(fx.sessionA, {
+      userText: '查看所有视频任务状态',
+      assistantReplyText: `请先处理任务 ${t1.taskId}，发「继续视频任务 ${t1.taskId}」。`,
+    });
+    assert.equal(multiRun.statusData.recovery.selectionMode, 'ambiguous');
+    assert.equal(multiRun.statusData.recovery.pausedTaskCount, 2);
+    assert.equal(multiRun.statusData.recovery.targetTaskId, undefined, 'Must NEVER default to first paused task');
+    assert.equal(multiRun.statusData.recovery.resumeCommand, undefined, 'Must NEVER emit single-task resumeCommand when ambiguous');
+    assert.equal(multiRun.statusData.recovery.switchLocalCommand, undefined);
+    assert.equal(multiRun.statusData.recovery.pausedTasks.length, 2);
+    assert.match(multiRun.statusData.recovery.selectionGuidance, /未自动选择任一任务/);
+    assert.equal(getNotices(sessA).length, noticesBeforeMulti + 1);
+    const multiNotice = getNotices(sessA).at(-1).data.content[0].text;
+    assert.ok(multiNotice.includes(t1.taskId) && multiNotice.includes(t2.taskId), 'Multi-task fallback must list both candidate IDs');
+    assert.ok(!multiNotice.includes(`继续视频任务 ${t1.taskId}`), 'Multi-task fallback must not auto-pick task 1');
+    assert.ok(!multiNotice.includes(`继续视频任务 ${t2.taskId}`), 'Multi-task fallback must not auto-pick task 2');
+
+    // Control commands without taskId under multiple paused tasks -> refuse auto-pick, list candidates, mutate nothing
+    const batchesBeforeCmd = fx.domainTables.get('batches').size;
+    const ambigResume = await host.sendInRealLoopOrder(fx.sessionA, '继续视频任务', {
+      assistantReplyText: `当前存在多个暂停任务（${t1.taskId} 与 ${t2.taskId}），请明确指定任务 ID；可先运行 \`${expectedCmd}\`（只读查看，费用核销须由您亲自确认），再发送「继续视频任务 <完整64位任务ID>」或「改用本地继续视频任务 <完整64位任务ID>」。`,
+    });
+    assert.match(ambigResume.promptAfterPreStep, /存在 2 个符合条件的暂停任务，未自动选择任一任务/);
+    assert.ok(ambigResume.promptAfterPreStep.includes(t1.taskId) && ambigResume.promptAfterPreStep.includes(t2.taskId));
+    assert.equal(fx.domainTables.get('batches').size, batchesBeforeCmd, 'Must not create or switch any batch');
+    assert.equal(existsSync(t1.fencePath), true, 'Must never clear cloud settlement fence');
+
+    const ambigSwitch = await host.sendInRealLoopOrder(fx.sessionA, '改用本地继续视频任务', {
+      assistantReplyText: '请明确指定 64 位任务 ID 后再切换本地。',
+    });
+    assert.match(ambigSwitch.promptAfterPreStep, /存在 2 个暂停任务，未自动选择任一任务/);
+    assert.equal(fx.domainTables.get('batches').size, batchesBeforeCmd, 'Must not switch to local without explicit task ID');
+
+    // --- Scenario 4: Explicitly specified task under multiple paused tasks ---
+    // 4a. Explicit via video_status({ taskId: t2.taskId })
+    const noticesBeforeExplicitArg = getNotices(sessA).length;
+    const explicitArgRun = await host.runStatusTurn(fx.sessionA, {
+      userText: '帮我看下第二个任务',
+      statusArgs: { taskId: t2.taskId },
+      assistantReplyText: `请运行 \`${expectedCmd}\`（只读查看，实际费用核销须由您亲自确认），再发「继续视频任务 ${t2.taskId}」或「改用本地继续视频任务 ${t2.taskId}」。`,
+    });
+    assert.equal(explicitArgRun.statusData.recovery.selectionMode, 'explicit');
+    assert.equal(explicitArgRun.statusData.recovery.targetTaskId, t2.taskId);
+    assert.equal(explicitArgRun.statusData.recovery.resumeCommand, `继续视频任务 ${t2.taskId}`);
+    assert.equal(explicitArgRun.statusData.recovery.switchLocalCommand, `改用本地继续视频任务 ${t2.taskId}`);
+    assert.equal(getNotices(sessA).length, noticesBeforeExplicitArg, 'Complete explicit reply must not append redundant notice');
+
+    // 4b. Explicit via user message containing unique 64-char taskId (even without video_status tool arg)
+    const explicitMsgRun = await host.runStatusTurn(fx.sessionA, {
+      userText: `请检查一下任务 ${t2.taskId} 的恢复办法`,
+      statusArgs: {},
+      assistantReplyText: `请运行 \`${expectedCmd}\`（只读查看，实际费用核销须由您亲自确认），再发「继续视频任务 ${t2.taskId}」或「改用本地继续视频任务 ${t2.taskId}」。`,
+    });
+    assert.equal(explicitMsgRun.statusData.recovery.selectionMode, 'explicit');
+    assert.equal(explicitMsgRun.statusData.recovery.targetTaskId, t2.taskId);
+
+    // 4c. Explicit invalid / nonexistent taskId under multiple paused tasks -> MUST NOT fall back to picking t1 or t2
+    const invalidExplicitRun = await host.runStatusTurn(fx.sessionA, {
+      userText: '查下指定任务',
+      statusArgs: { taskId: 'f'.repeat(64) },
+      assistantReplyText: `指定任务不存在；当前存在多个暂停任务 ${t1.taskId} 与 ${t2.taskId}，请先明确选择。可运行 \`${expectedCmd}\`（只读查看，费用核销须由您亲自确认），选定后发送「继续视频任务 <完整64位任务ID>」或「改用本地继续视频任务 <完整64位任务ID>」。`,
+    });
+    assert.equal(invalidExplicitRun.statusData.recovery.selectionMode, 'explicit-not-eligible');
+    assert.equal(invalidExplicitRun.statusData.recovery.targetTaskId, undefined);
+    assert.equal(invalidExplicitRun.statusData.recovery.resumeCommand, undefined);
+  } finally {
+    await host?.dispose();
+    host?.restoreEnv();
+    fx.cleanup();
+  }
+});
+
+test('HF2-3: run-tests.ps1 propagates -PwshPath to all three PWSH env vars and discoverPwsh honors ZHIYIN_PWSH_PATH without PATH', () => {
+  const runnerSrc = readFileSync(join(repoRoot, 'scripts', 'run-tests.ps1'), 'utf8');
+  assert.match(runnerSrc, /\$env:DSH_VIDEO_SETTINGS_TEST_PWSH\s*=\s*\$pwsh/);
+  assert.match(runnerSrc, /\$env:DSH_TEST_CREDENTIAL_PWSH\s*=\s*\$pwsh/);
+  assert.match(runnerSrc, /\$env:ZHIYIN_PWSH_PATH\s*=\s*\$pwsh/);
+
+  // Verify discoverPwsh() resolves ZHIYIN_PWSH_PATH directly even when PATH contains no pwsh directory
+  const dir = makeTempDir('zhiyin-hf2-pwsh-');
+  const prevPwsh = process.env.ZHIYIN_PWSH_PATH;
+  const prevPath = process.env.PATH;
+  try {
+    const fakePwsh = join(dir, 'pwsh.exe');
+    writeFileSync(fakePwsh, 'stub');
+    process.env.PATH = '';
+    process.env.ZHIYIN_PWSH_PATH = fakePwsh;
+    assert.equal(discoverPwsh(), fakePwsh);
+  } finally {
+    if (prevPwsh === undefined) delete process.env.ZHIYIN_PWSH_PATH; else process.env.ZHIYIN_PWSH_PATH = prevPwsh;
+    if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    rmSync(dir, { recursive: true, force: true });
   }
 });

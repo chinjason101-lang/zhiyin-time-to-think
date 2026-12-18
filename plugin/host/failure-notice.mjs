@@ -107,24 +107,76 @@ export function admissionFailureText(plan) {
   return prefix+' '+(messages.length?messages.join(' '):'当前处理路由不可用，请检查设置后重新提交。');
 }
 
-export function missingRecoveryReferenceNotice({ assistantText = '', recoverStatusCmd = '', taskId = '', localAsrReady = false } = {}) {
+export function missingRecoveryReferenceNotice({
+  assistantText = '',
+  recoverStatusCmd = '',
+  taskId = '',
+  ambiguousTaskIds = [],
+  localAsrReady = false,
+} = {}) {
   if (!recoverStatusCmd) return null;
   const text = String(assistantText ?? '');
+  const candidates = Array.isArray(ambiguousTaskIds)
+    ? [...new Set(ambiguousTaskIds.filter(id => typeof id === 'string' && /^[0-9a-f]{64}$/i.test(id)).map(id => id.toLowerCase()))]
+    : [];
+  const resolvedTaskId = typeof taskId === 'string' && /^[0-9a-f]{64}$/i.test(taskId) ? taskId.toLowerCase() : '';
   const hasCmd = text.includes(recoverStatusCmd);
-  const hasTaskId = !taskId || text.includes(taskId);
-  if (hasCmd && hasTaskId) return null;
-  const lines = [
-    '【程序原样附注｜完整恢复指令】检测到上一条回复省略了完整恢复命令或完整任务 ID，以下为可直接执行的原始信息：',
-    `- 只读核对状态（Agent 可代查只读状态，严禁代确认费用核销）：\`${recoverStatusCmd}\``,
-  ];
-  if (taskId) {
-    lines.push(`- 核对账单并经您亲自确认受控核销后继续云端：\`继续视频任务 ${taskId}\``);
+  const hasReadOnlyScope = /只读/.test(text);
+  const hasUserReconcileBoundary = /核销/.test(text) && (
+    /(?:亲自|人工|用户|您|明确|显式).{0,24}(?:确认|授权)/.test(text) ||
+    /(?:不可|不得|严禁|不能|切勿|不要).{0,16}(?:代|自动|擅自).{0,10}核销/.test(text)
+  );
+  const hasAuthBoundary = hasReadOnlyScope && hasUserReconcileBoundary;
+
+  if (resolvedTaskId) {
+    const resumeCmd = `继续视频任务 ${resolvedTaskId}`;
+    const switchLocalCmd = `改用本地继续视频任务 ${resolvedTaskId}`;
+    const hasResumeCmd = text.includes(resumeCmd);
+    const hasSwitchLocalCmd = !localAsrReady || text.includes(switchLocalCmd);
+    if (hasCmd && hasResumeCmd && hasSwitchLocalCmd && hasAuthBoundary) return null;
+    const lines = [
+      '【程序原样附注｜完整恢复指令】检测到上一条回复缺少完整可执行恢复指令或授权边界说明，以下为可直接执行的原始信息：',
+      `- 只读核对状态（Agent 可执行只读状态检查，严禁代确认费用核销）：\`${recoverStatusCmd}\``,
+      `- 核对账单并经您亲自确认受控核销后继续云端：\`${resumeCmd}\``,
+    ];
     if (localAsrReady) {
-      lines.push(`- 或改用本地 ASR 零云费复用已保全音轨：\`改用本地继续视频任务 ${taskId}\``);
+      lines.push(`- 或改用本地 ASR 零云费复用已保全音轨：\`${switchLocalCmd}\``);
     }
+    lines.push('- 授权边界：只读状态检查可由 Agent 执行；实际费用核销（-Reconcile -ConfirmReconcile）必须由您核对服务商账单后亲自确认，Agent 不得擅自核销。');
+    return lines.join('\n');
   }
-  lines.push('- 授权边界：只读状态检查可由 Agent 执行；实际费用核销（-Reconcile -ConfirmReconcile）必须由您核对服务商账单后亲自确认。');
-  return lines.join('\n');
+
+  if (candidates.length > 1) {
+    const hasAllCandidates = candidates.every(id => text.includes(id));
+    const hasSelectionPrompt = /(?:多个|选择|指定|确认.{0,6}(?:哪|任务))/.test(text);
+    const hasResumeFormat = /继续视频任务/.test(text);
+    const hasSwitchLocalFormat = !localAsrReady || /改用本地继续视频任务/.test(text);
+    const resumePickedCount = candidates.filter(id => text.includes(`继续视频任务 ${id}`)).length;
+    const localPickedCount = candidates.filter(id => text.includes(`改用本地继续视频任务 ${id}`)).length;
+    const autoPickedSubset = (resumePickedCount > 0 && resumePickedCount < candidates.length) ||
+      (localPickedCount > 0 && localPickedCount < candidates.length);
+    if (hasCmd && hasAllCandidates && hasSelectionPrompt && hasResumeFormat && hasSwitchLocalFormat && hasAuthBoundary && !autoPickedSubset) return null;
+    const lines = [
+      `【程序原样附注｜多暂停任务恢复指引】当前会话存在 ${candidates.length} 个符合条件的暂停任务且尚未明确指定，程序不自动选择任一任务；请先确认目标任务：`,
+      `- 只读核对状态（Agent 可执行只读状态检查，严禁代确认费用核销）：\`${recoverStatusCmd}\``,
+      '- 当前会话可恢复暂停任务列表（请明确指定完整 64 位任务 ID）：',
+      ...candidates.map(id => `  - \`${id}\``),
+      '- 明确指定任务后可执行：',
+      '  - 核对账单并经您亲自确认受控核销后继续云端：`继续视频任务 <完整64位任务ID>`',
+    ];
+    if (localAsrReady) {
+      lines.push('  - 或改用本地 ASR 零云费复用已保全音轨：`改用本地继续视频任务 <完整64位任务ID>`');
+    }
+    lines.push('- 授权边界：只读状态检查可由 Agent 执行；实际费用核销（-Reconcile -ConfirmReconcile）必须由您核对服务商账单后亲自确认，Agent 不得擅自核销。');
+    return lines.join('\n');
+  }
+
+  if (hasCmd && hasAuthBoundary) return null;
+  return [
+    '【程序原样附注｜只读恢复指令】检测到上一条回复缺少完整只读恢复命令或授权边界说明（当前会话无唯一待续办暂停任务，未自动生成具体任务续办指令）：',
+    `- 只读核对状态（Agent 可执行只读状态检查，严禁代确认费用核销）：\`${recoverStatusCmd}\``,
+    '- 授权边界：只读状态检查可由 Agent 执行；实际费用核销（-Reconcile -ConfirmReconcile）必须由您核对服务商账单后亲自确认，Agent 不得擅自核销。',
+  ].join('\n');
 }
 
 export function createFailureNotices(ctx,db) {

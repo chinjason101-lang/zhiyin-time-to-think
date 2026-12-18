@@ -286,7 +286,9 @@ export function installVideoTools(ctx, { owned, allow, readSource, visualFor, bi
     if (key) return { text: help[key] };
     return { text: [help.order,help.links,help.media,help.cuts,help.text,help.asr,...(listCapabilities?[JSON.stringify(await listCapabilities(exec?.agent))]:[])].join('\n') };
   });
-  register('video_status', '查看本会话任务的登记、处理或失败状态。读取不会再次下载。', {}, async (_args, exec) => {
+  register('video_status', '查看本会话任务的登记、处理或失败状态。读取不会再次下载。', {
+    taskId: { ...str, description: '可选：用户已明确指定的 64 位任务 ID；不传则查看本会话全部任务状态。' },
+  }, async (args, exec) => {
     const state=turnState(exec);
     if(state?.failures.size){
       if(state.checkedStatus){
@@ -295,7 +297,8 @@ export function installVideoTools(ctx, { owned, allow, readSource, visualFor, bi
       }
       state.checkedStatus=true;
     }
-    return {text:JSON.stringify(await listStatus(exec.agent))};
+    const requestedTaskId=typeof args?.taskId==='string'&&args.taskId.trim()?args.taskId.trim():undefined;
+    return {text:JSON.stringify(await listStatus(exec.agent,requestedTaskId?{taskId:requestedTaskId}:undefined))};
   });
 
   taskTool('video_prefetch', '回读当前任务的准备阶段和交付状态。', { input }, async ({ task }) => ({
