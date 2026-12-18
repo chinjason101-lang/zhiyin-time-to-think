@@ -1,8 +1,9 @@
 # Known Limits & Experimental Features / 已知限制与实验性功能说明
 
 ## 1. Platform & Host Scope
-- **DSH NEXT Desktop on Windows x64 only** (**verified on `2.0.24-next`**; unverified future host versions are not guaranteed). macOS, Linux, and standalone desktop builds are not part of Public Beta `v1.0.0-beta.1`.
-- Uses Node.js built-in `node:sqlite` (`Node.js >= 22` required).
+- **DSH NEXT Desktop on Windows x64 only** (**verified on `2.0.24-next`**; unverified future host versions, Windows ARM64 / non-x64, macOS, Linux, and standalone desktop builds are not part of Public Beta `v1.0.0-beta.1`). DSH NEXT Desktop must be launched at least once to initialize its data directory (`profiles\desktop\package.json`).
+- Uses Node.js built-in `node:sqlite` without extra startup flags (Node 22 series: `>= 22.13` recommended; verified directly by `scripts/doctor.ps1`).
+- **Coexistence with `dsh-video-storyboard`**: `plugin/cordis.patch.yml` explicitly requests disabling an earlier `dsh-video-storyboard` registration if present to avoid tool collisions (safely ignored when `dsh-video-storyboard` is not installed).
 
 ## 2. Cloud ASR Provider Scope & PowerShell 7 (`pwsh.exe`) Dependency
 - **Cloud ASR provider in `v1.0.0-beta.1`**: Zhiyin is vendor-neutral in product positioning; the currently supported and recommended Cloud ASR provider is **Alibaba Cloud Bailian (Beijing)** (`qwen-audio-3.1-asr-flash`). Additional cloud providers are not yet implemented in `v1.0.0-beta.1`.

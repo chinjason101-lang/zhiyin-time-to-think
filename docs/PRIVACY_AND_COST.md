@@ -17,8 +17,8 @@ Zhiyin strictly separates four levels of user privacy instructions—never confl
 
 ## 2. Local Data & Credential Protection
 
-- **Cloud ASR API Key**: Encrypted at rest using Windows DPAPI (`CurrentUser`) inside `<DSH_HOME>\video-v2\owner\bailian\bailian.dpapi`, read on demand through PowerShell 7 without logging plaintext keys.
-- **Site Cookies (Optional Advanced)**: Bilibili and YouTube default to anonymous access; browser cookies are never read automatically. If manually imported, per-site Netscape files are validated for domain matching and expiration, and leased into temporary files deleted immediately after use.
+- **Cloud ASR API Key**: Encrypted at rest using Windows DPAPI (`CurrentUser`) inside `<DSH_HOME>\video-v2\owner\bailian\bailian.dpapi`, read on demand through PowerShell 7 without logging plaintext keys. Saving the key is strictly local and performs no remote network validation; when Cloud ASR transcription actually runs, Zhiyin authenticates directly against your configured official Bailian Beijing endpoint—never through an author-hosted relay service.
+- **Site Cookies (Optional Advanced)**: Bilibili and YouTube default to anonymous access; browser cookies are never read automatically. If manually imported, per-site Netscape files are validated for domain matching and expiration, and leased into temporary files deleted immediately after use. Note that cookies only unlock media access—under Zhiyin's daily cloud policy, logged-in/authenticated media is not automatically allowed for Cloud ASR transcription and may require Local ASR.
 - **Local Media Grants**: Media files are copied into an isolated snapshot (`<DSH_HOME>\video-v2\owner\media\`) bound to a single workspace/session, validated for magic bytes and `<= 1 GiB` cap, and expire after 24 hours.
 - **No Telemetry**: Zhiyin sends zero analytics or telemetry to the author.
 

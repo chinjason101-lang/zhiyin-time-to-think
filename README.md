@@ -34,7 +34,7 @@ Most video-AI workflows sample screenshots densely across an entire video before
 - **Timestamped L0 evidence**: Every transcript, quote, and storyboard frame is anchored to exact sample/second offsets (`video_locate`, `video_subtitles`, `video_storyboard`, `video_zoom`, `video_report`).
 - **Visual-on-demand**: Extracts frames or storyboards only when your question actually requires reading slides, charts, or on-screen text—controlled by strict privacy gates.
 - **Built-in safety & cost guardrails**: Strict IPv4/IPv6 SSRF defense with DNS pinning (works directly without a local proxy, or via optional loopback proxy), Windows DPAPI credential storage, Beijing-day Cloud budget ceiling with SQLite idempotency ledger, and explicit local-file snapshot grants.
-- **Standalone & self-contained**: Runs cleanly in a fresh DSH NEXT Desktop installation with no external memory/persona plugins, personal workspaces, or historical caches required.
+- **Self-contained inside DSH NEXT**: Requires only the **DSH NEXT Desktop** host—no external memory/persona plugins, personal workspaces, or historical caches needed.
 
 ---
 
@@ -43,7 +43,7 @@ Most video-AI workflows sample screenshots densely across an entire video before
 | Dimension | Public Beta (`v1.0.0-beta.1`) Status |
 | :--- | :--- |
 | **Target Host** | DSH NEXT Desktop (**verified on `2.0.24-next`**; unverified future versions are not guaranteed) |
-| **Operating System** | Windows x64 |
+| **Operating System** | Windows x64 *(ARM64 and non-x64 platforms are not verified in `v1.0.0-beta.1`)* |
 | **Default ASR Mode** | **Cloud ASR by default** — ready to use once the user configures valid credentials and a daily budget (currently supported & recommended provider: **Alibaba Cloud Bailian Beijing**; not vendor-locked in product positioning) |
 | **Optional Offline ASR** | **Local CrispASR + FireRedASR2-AED FP32 + FireRedVAD** (optional add-on; requires ~9 GiB free physical RAM and user-fetched Apache-2.0 weights) |
 | **Supported Sources** | Authorized local media (`<= 1 GiB`), **Bilibili**, **YouTube** (**anonymous access by default**, no cookie required; optional advanced per-site Netscape cookie import, never auto-reads browser cookies). *Douyin is disabled by default (experimental).* |
@@ -72,8 +72,8 @@ Please read Zhiyin's official GitHub repository (https://github.com/chinjason101
 Full step-by-step guide (including Alibaba Cloud Bailian API Key, Beijing workspace label, and budget setup): [`docs/QUICKSTART.md`](./docs/QUICKSTART.md). All scripts auto-discover `DSH_HOME` automatically (only pass `-DshHome "<path>"` if you have multiple DSH installations).
 
 1. **Install prerequisites** on Windows x64:
-   - **DSH NEXT Desktop** (verified on `2.0.24-next`)
-   - **Node.js `>= 22`** (for built-in `node:sqlite`)
+   - **DSH NEXT Desktop** (verified on `2.0.24-next`) — launch it at least once to initialize its data directory (`profiles\desktop\package.json`)
+   - **Node.js** supporting flagless `import('node:sqlite')` (Node 22 series: `>= 22.13` recommended; verified directly by `scripts/doctor.ps1`)
    - **FFmpeg & FFprobe** (`winget install Gyan.FFmpeg`)
    - **yt-dlp** (`winget install yt-dlp.yt-dlp`)
    - **PowerShell 7 (`pwsh.exe`)** (`winget install Microsoft.PowerShell`) — required for DPAPI Cloud ASR credential storage & local settings panel (plugin degrades safely without crashing if absent)
@@ -89,7 +89,8 @@ Full step-by-step guide (including Alibaba Cloud Bailian API Key, Beijing worksp
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
    ```
-4. **Install persistently** (quit DSH NEXT Desktop first; uses DSH NEXT's official bundle registration + atomic rollback; or after checking `doctor.ps1`, use DSH's native `install_bundle` against `plugin/`):
+   *(If you need portable `bins` paths or an optional loopback proxy in `<DSH_HOME>\video-v2\config.json`, configure them before launching DSH NEXT—or restart DSH NEXT after changing them. Note: if an earlier `dsh-video-storyboard` bundle is installed, Zhiyin's `cordis.patch.yml` requests disabling it to avoid tool collisions.)*
+4. **Install persistently** (quit DSH NEXT Desktop first; uses DSH NEXT's official bundle registration with transactional backup and verified rollback—preserving transaction evidence if rollback cannot be confirmed; or after checking `doctor.ps1`, use DSH's native `install_bundle` against `<repo>\plugin` inside the matching DSH instance):
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/install.ps1
    ```
@@ -97,11 +98,13 @@ Full step-by-step guide (including Alibaba Cloud Bailian API Key, Beijing worksp
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
    ```
-6. **Configure Cloud ASR (Recommended: Alibaba Cloud Bailian Beijing) & daily budget** in the local WPF panel (**中文 / EN** switch in top-right):
+6. **Configure Cloud ASR (Recommended: Alibaba Cloud Bailian Beijing) & daily budget** in the local WPF panel (**中文 / EN** switch in top-right; takes effect dynamically without restarting DSH NEXT; pass `-DshHome "<chosen>"` if you have multiple DSH instances):
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/open-settings.ps1
    ```
-7. **Start using Zhiyin**: paste a Bilibili / YouTube link (anonymous access by default—no cookie needed) or an authorized local media grant token (`dsh-video-local:<uuid>`) in any normal workspace chat.
+7. **Start using Zhiyin**:
+   - **Bilibili / YouTube**: paste a public video link (anonymous access by default—no cookie needed) in any normal workspace chat.
+   - **Local media (`<= 1 GiB`)**: open the target DSH chat first → in the settings panel click **Refresh Chats** and pick that session → if you agree to send this file's audio to your enabled Cloud ASR service (which may incur provider charges), **check the per-file Cloud ASR authorization box before selecting the file** (leave it unchecked to forbid Cloud ASR; if unchecked with no Local ASR ready, transcription will be blocked and you must regenerate the grant) → click **Select Media** → click **Copy Request** and paste it back into **that same target chat** (grants are single-session bound).
 
 To upgrade or uninstall cleanly:
 - Upgrade: `powershell -ExecutionPolicy Bypass -File scripts/upgrade.ps1`

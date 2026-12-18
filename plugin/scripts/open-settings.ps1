@@ -16,6 +16,11 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+function Read-BundleJsonUtf8([string]$Path) {
+    $sr = [IO.StreamReader]::new($Path, [Text.UTF8Encoding]::new($false), $true)
+    try { return ($sr.ReadToEnd() | ConvertFrom-Json) } finally { $sr.Dispose() }
+}
+
 function Test-BundleDshHome([string]$Path) {
     if (-not $Path) { return $false }
     try {
@@ -29,32 +34,75 @@ function Resolve-BundleDshHome([string]$Explicit) {
     if ($Explicit) {
         if (-not [IO.Path]::IsPathRooted($Explicit)) { throw "DshHome must be an absolute path: $Explicit" }
         $full = [IO.Path]::GetFullPath($Explicit)
-        if (-not (Test-BundleDshHome $full)) { throw "DSH NEXT profile not found under $full" }
-        return $full
+        if (-not (Test-BundleDshHome $full)) { throw "DSH NEXT profile not found under $full (expected profiles\desktop\package.json)." }
+        return [pscustomobject]@{ path = $full; source = 'param' }
     }
-    if ($env:DSH_HOME -and (Test-BundleDshHome $env:DSH_HOME)) { return [IO.Path]::GetFullPath($env:DSH_HOME) }
+
+    $envCandidate = $null
+    if ($env:DSH_HOME -and (Test-BundleDshHome $env:DSH_HOME)) {
+        $envCandidate = [pscustomobject]@{ path = [IO.Path]::GetFullPath($env:DSH_HOME); source = 'env:DSH_HOME' }
+    }
+
+    $ancestorCandidate = $null
     $cursor = $PSScriptRoot
     for ($i = 0; $i -lt 8; $i++) {
         $parent = Split-Path -Parent $cursor
         if (-not $parent -or $parent -eq $cursor) { break }
-        if (Test-BundleDshHome $parent) { return [IO.Path]::GetFullPath($parent) }
+        if (Test-BundleDshHome $parent) {
+            $ancestorCandidate = [pscustomobject]@{ path = [IO.Path]::GetFullPath($parent); source = 'bundle-ancestor' }
+            break
+        }
         $cursor = $parent
     }
+
+    # Detect direct conflict between env:DSH_HOME and installed bundle ancestor
+    if ($envCandidate -and $ancestorCandidate) {
+        if ($envCandidate.path.ToLowerInvariant() -ne $ancestorCandidate.path.ToLowerInvariant()) {
+            throw ("Conflicting DSH_HOME targets detected (refusing to choose silently). Pass -DshHome '<path>' explicitly:`n  - {0} ({1})`n  - {2} ({3})" -f
+                $envCandidate.path, $envCandidate.source, $ancestorCandidate.path, $ancestorCandidate.source)
+        }
+        return $ancestorCandidate
+    }
+    if ($ancestorCandidate) {
+        return $ancestorCandidate
+    }
+
+    # Not running from inside an installed DSH bundle: collect all valid candidates and refuse ambiguity
+    $raw = @()
+    if ($envCandidate) { $raw += $envCandidate }
     if ($env:APPDATA) {
         foreach ($fname in @('desktop-next-location.json', 'desktop-next-last-home.json')) {
             $locFile = Join-Path $env:APPDATA "DSH NEXT\home\$fname"
             if (Test-Path -LiteralPath $locFile -PathType Leaf) {
                 try {
-                    $obj = Get-Content -LiteralPath $locFile -Raw | ConvertFrom-Json
-                    if ($null -ne $obj.PSObject.Properties['home'] -and (Test-BundleDshHome ([string]$obj.home))) {
-                        return [IO.Path]::GetFullPath([string]$obj.home)
+                    $obj = Read-BundleJsonUtf8 $locFile
+                    if ($null -ne $obj.PSObject.Properties['home'] -and $obj.home) {
+                        $raw += [pscustomobject]@{ path = [string]$obj.home; source = "appdata:$fname" }
                     }
                 } catch {}
             }
         }
     }
-    foreach ($fallback in @((Join-Path $env:USERPROFILE '.dsh'), (Join-Path $env:LOCALAPPDATA 'DSH-Next\DSH-Data'))) {
-        if ($fallback -and (Test-BundleDshHome $fallback)) { return [IO.Path]::GetFullPath($fallback) }
+    if ($env:USERPROFILE) { $raw += [pscustomobject]@{ path = (Join-Path $env:USERPROFILE '.dsh'); source = 'default:~/.dsh' } }
+    if ($env:LOCALAPPDATA) {
+        $raw += [pscustomobject]@{ path = (Join-Path $env:LOCALAPPDATA 'DSH-Next\DSH-Data'); source = 'default:LOCALAPPDATA\DSH-Next\DSH-Data' }
+        $raw += [pscustomobject]@{ path = (Join-Path $env:LOCALAPPDATA 'DSH-Next'); source = 'default:LOCALAPPDATA\DSH-Next' }
+    }
+    $candidates = @()
+    $seen = @{}
+    foreach ($item in $raw) {
+        if (-not (Test-BundleDshHome $item.path)) { continue }
+        $full = [IO.Path]::GetFullPath($item.path)
+        $k = $full.ToLowerInvariant()
+        if (-not $seen.ContainsKey($k)) {
+            $seen[$k] = $true
+            $candidates += [pscustomobject]@{ path = $full; source = $item.source }
+        }
+    }
+    if ($candidates.Count -eq 1) { return $candidates[0] }
+    if ($candidates.Count -gt 1) {
+        $list = ($candidates | ForEach-Object { "  - $($_.path) ($($_.source))" }) -join "`n"
+        throw "Multiple DSH NEXT data directories detected. Confirm the target and pass -DshHome '<path>':`n$list"
     }
     throw "Could not auto-detect DSH_HOME. Pass -DshHome '<path>'."
 }
@@ -65,7 +113,7 @@ function Find-BundlePwsh([string]$ResolvedHome, [string]$Explicit) {
     $cfgPath = Join-Path $ResolvedHome 'video-v2\config.json'
     if (Test-Path -LiteralPath $cfgPath -PathType Leaf) {
         try {
-            $cfg = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+            $cfg = Read-BundleJsonUtf8 $cfgPath
             if ($null -ne $cfg.PSObject.Properties['bins'] -and $cfg.bins -and $null -ne $cfg.bins.PSObject.Properties['pwsh']) {
                 $val = [string]$cfg.bins.pwsh
                 if ($val -and (Test-Path -LiteralPath $val -PathType Leaf)) { return [IO.Path]::GetFullPath($val) }
@@ -94,7 +142,8 @@ function Find-BundlePwsh([string]$ResolvedHome, [string]$Explicit) {
     return $null
 }
 
-$resolvedHome = Resolve-BundleDshHome $DshHome
+$homeInfo = Resolve-BundleDshHome $DshHome
+$resolvedHome = [string]$homeInfo.path
 $pwsh = Find-BundlePwsh $resolvedHome $PwshPath
 if (-not $pwsh) {
     Write-Error "PowerShell 7 (pwsh.exe) is required to open the DPAPI credential & settings panel.`nInstall it with: winget install Microsoft.PowerShell"
@@ -108,7 +157,10 @@ if (-not (Test-Path -LiteralPath $panel -PathType Leaf)) {
 }
 
 $dataRoot = Join-Path $resolvedHome 'video-v2\owner'
-$argsList = @('-NoLogo', '-NoProfile', '-STA', '-File', $panel, '-DataRoot', $dataRoot)
+if (-not $VerifyLayout) {
+    Write-Host ("Target DSH_HOME : {0} [{1}]" -f $resolvedHome, $homeInfo.source) -ForegroundColor Cyan
+}
+$argsList = @('-NoLogo', '-NoProfile', '-STA', '-File', $panel, '-DataRoot', $dataRoot, '-DshHome', $resolvedHome)
 if ($Language) { $argsList += @('-Language', $Language) }
 if ($VerifyLayout) { $argsList += '-VerifyLayout' }
 

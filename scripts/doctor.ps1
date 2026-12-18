@@ -18,6 +18,8 @@ Set-StrictMode -Version Latest
 
 $homeInfo = Resolve-ZhiyinDshHome -DshHome $DshHome -AllowMissing -AllowAmbiguous
 $resolvedHome = if ($homeInfo.path) { [string]$homeInfo.path } else { '' }
+$osArch = Get-ZhiyinOsArchitecture
+$isX64 = ($osArch -ieq 'X64')
 $dshApp = Find-ZhiyinDshApp $resolvedHome
 
 $node = Find-ZhiyinTool -Name 'node.exe' -DshHome $resolvedHome -EnvVar 'ZHIYIN_NODE_PATH' -ConfigKey 'node'
@@ -65,7 +67,7 @@ $hasLegacyCordisPatch = $false
 
 if ($profileFound) {
     try {
-        $pkg = Get-Content -LiteralPath $profilePkg -Raw | ConvertFrom-Json
+        $pkg = Read-ZhiyinJsonUtf8 $profilePkg
         if ($null -ne $pkg.PSObject.Properties['dependencies'] -and $pkg.dependencies -and $null -ne $pkg.dependencies.PSObject.Properties['dsh-video-v2']) {
             $installedSpec = [string]$pkg.dependencies.'dsh-video-v2'
         }
@@ -78,14 +80,14 @@ if ($profileFound) {
     $lockPath = Join-Path $resolvedHome 'profiles\desktop\pnpm-lock.yaml'
     if (Test-Path -LiteralPath $lockPath -PathType Leaf) {
         try {
-            $lockText = Get-Content -LiteralPath $lockPath -Raw
+            $lockText = Read-ZhiyinTextUtf8 $lockPath
             $registeredInLockfile = ($lockText -match '(?m)^\s+dsh-video-v2:')
         } catch {}
     }
     $cordisPatchPath = Join-Path $resolvedHome 'profiles\desktop\cordis.patch.yml'
     if (Test-Path -LiteralPath $cordisPatchPath -PathType Leaf) {
         try {
-            $patchText = Get-Content -LiteralPath $cordisPatchPath -Raw
+            $patchText = Read-ZhiyinTextUtf8 $cordisPatchPath
             $hasLegacyCordisPatch = ($patchText -match 'dsh-video-v2')
         } catch {}
     }
@@ -96,7 +98,7 @@ $entryReady = [bool]($junctionPath -and (Test-Path -LiteralPath (Join-Path $junc
 $installedEntryReal = $null
 if ($junctionPath -and (Test-Path -LiteralPath (Join-Path $junctionPath 'package.json') -PathType Leaf)) {
     try {
-        $installedVersion = [string](Get-Content -LiteralPath (Join-Path $junctionPath 'package.json') -Raw | ConvertFrom-Json).version
+        $installedVersion = [string](Read-ZhiyinJsonUtf8 (Join-Path $junctionPath 'package.json')).version
     } catch {}
 }
 if ($entryReady) {
@@ -120,15 +122,34 @@ if ($dataRoot) {
     $runtimePath = Join-Path $dataRoot 'runtime.json'
     if (Test-Path -LiteralPath $runtimePath -PathType Leaf) {
         try {
-            $rt = Get-Content -LiteralPath $runtimePath -Raw | ConvertFrom-Json
+            $rt = Read-ZhiyinJsonUtf8 $runtimePath
             $pidVal = if ($null -ne $rt.PSObject.Properties['pid']) { [int]$rt.pid } else { 0 }
             $rtVersion = if ($null -ne $rt.PSObject.Properties['version']) { [string]$rt.version } else { $null }
             $rtEntry = if ($null -ne $rt.PSObject.Properties['entry']) { [string]$rt.entry } else { $null }
             $rtHostExe = if ($null -ne $rt.PSObject.Properties['hostExe']) { [string]$rt.hostExe } else { $null }
-            $rtStartedAtRaw = if ($null -ne $rt.PSObject.Properties['startedAt']) { [string]$rt.startedAt } else { $null }
+            $rtStartedRawObj = if ($null -ne $rt.PSObject.Properties['startedAt']) { $rt.startedAt } else { $null }
+            $rtStartedAtRaw = $null
             $rtStartedUtc = $null
-            if ($rtStartedAtRaw) {
-                try { $rtStartedUtc = [DateTimeOffset]::Parse($rtStartedAtRaw, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime } catch {}
+            if ($rtStartedRawObj -is [DateTimeOffset]) {
+                $rtStartedUtc = $rtStartedRawObj.UtcDateTime
+                $rtStartedAtRaw = $rtStartedRawObj.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+            } elseif ($rtStartedRawObj -is [DateTime]) {
+                $dtVal = $rtStartedRawObj
+                $rtStartedUtc = if ($dtVal.Kind -eq [DateTimeKind]::Unspecified) {
+                    [DateTime]::SpecifyKind($dtVal, [DateTimeKind]::Utc)
+                } else {
+                    $dtVal.ToUniversalTime()
+                }
+                $rtStartedAtRaw = $rtStartedUtc.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+            } elseif ($null -ne $rtStartedRawObj -and [string]$rtStartedRawObj) {
+                $rtStartedAtRaw = [string]$rtStartedRawObj
+                try {
+                    $rtStartedUtc = [DateTimeOffset]::Parse(
+                        $rtStartedAtRaw,
+                        [Globalization.CultureInfo]::InvariantCulture,
+                        [Globalization.DateTimeStyles]::RoundtripKind
+                    ).UtcDateTime
+                } catch {}
             }
 
             $procObj = if ($pidVal -gt 0) { Get-Process -Id $pidVal -ErrorAction SilentlyContinue } else { $null }
@@ -230,8 +251,9 @@ $nativeReady = $false
 $ggufReady = $false
 if ($localAsrRoot) {
     $nativeDir = Join-Path $localAsrRoot 'native'
-    $nativeReady = (@('opt0c_native.exe','libomp.dll','libc++.dll','libunwind.dll') |
-        Where-Object { -not (Test-Path -LiteralPath (Join-Path $nativeDir $_) -PathType Leaf) }).Count -eq 0
+    $missingNative = @(@('opt0c_native.exe','libomp.dll','libc++.dll','libunwind.dll') |
+        Where-Object { -not (Test-Path -LiteralPath (Join-Path $nativeDir $_) -PathType Leaf) })
+    $nativeReady = ($missingNative.Count -eq 0)
     $ggufPath = Join-Path $localAsrRoot 'models\firered-aed-fp32.gguf'
     if (Test-Path -LiteralPath $ggufPath -PathType Leaf) {
         $ggufReady = ((Get-Item -LiteralPath $ggufPath).Length -eq 4731743648)
@@ -264,7 +286,7 @@ if ($dataRoot) {
     }
     if (Test-Path -LiteralPath $tplCfgPath -PathType Leaf) {
         try {
-            $tplCfg = Get-Content -LiteralPath $tplCfgPath -Raw | ConvertFrom-Json
+            $tplCfg = Read-ZhiyinJsonUtf8 $tplCfgPath
             if ($null -ne $tplCfg.PSObject.Properties['mode'] -and [string]$tplCfg.mode -ceq 'custom') {
                 $reportTemplateMode = 'custom'
             }
@@ -275,6 +297,8 @@ if ($dataRoot) {
 $report = [ordered]@{
     os = [System.Environment]::OSVersion.VersionString
     is64Bit = [System.Environment]::Is64BitOperatingSystem
+    osArchitecture = $osArch
+    isX64 = $isX64
     dshHome = $resolvedHome
     dshHomeSource = $homeInfo.source
     dshHomeAmbiguous = [bool]$homeInfo.ambiguous
@@ -336,6 +360,10 @@ if ($Json) {
 }
 
 Write-Host '=== Zhiyin · Time to Think (dsh-video-v2) Doctor ===' -ForegroundColor Cyan
+Write-Host ("OS Architecture : $osArch (isX64=$isX64)")
+if (-not $isX64) {
+    Write-Warning "Detected OS architecture '$osArch'. Public Beta v1.0.0-beta.1 is verified on Windows x64 only; ARM64 / non-x64 platforms are not verified."
+}
 if ($homeInfo.ambiguous) {
     Write-Warning 'Multiple DSH NEXT data directories detected. Re-run with -DshHome "<chosen-path>":'
     foreach ($c in $homeInfo.candidates) { Write-Host ("  - {0} ({1})" -f $c.path, $c.source) }
@@ -355,7 +383,7 @@ Write-Host ("FFmpeg          : " + $(if ($ffmpeg) { "OK $ffmpeg" } else { 'MISSI
 Write-Host ("FFprobe         : " + $(if ($ffprobe) { "OK $ffprobe" } else { 'MISSING (included with FFmpeg)' }))
 Write-Host ("yt-dlp          : " + $(if ($ytDlp) { "OK $ytDlp" } else { 'MISSING (winget install yt-dlp.yt-dlp)' }))
 Write-Host ("PowerShell 7    : " + $(if ($pwsh) { "OK $pwsh" } else { 'MISSING (safe degraded mode; install via winget install Microsoft.PowerShell for DPAPI Bailian Key & settings panel)' }))
-Write-Host ("Local ASR (opt) : " + $(if ($nativeReady -and $ggufReady) { 'Ready' } else { 'Not installed (Cloud-only mode works out of the box)' }))
+Write-Host ("Local ASR (opt) : " + $(if ($nativeReady -and $ggufReady) { 'Ready' } else { 'Not installed (Cloud ASR is default once credentials & budget are configured)' }))
 Write-Host ("Default Sources : Bilibili, YouTube, Authorized Local Media (Douyin disabled by default)")
 Write-Host ("Report Template : " + $(if ($reportTemplateMode -ceq 'custom' -and $reportTemplateCustomExists -and $reportTemplateLarge) { "Custom (owner\report-templates\custom.md, $reportTemplateBytes bytes - exceeds 16 KiB recommended size, may increase report input tokens)" } elseif ($reportTemplateMode -ceq 'custom' -and $reportTemplateCustomExists) { "Custom (owner\report-templates\custom.md, $reportTemplateBytes bytes)" } elseif ($reportTemplateMode -ceq 'custom') { 'Custom configured but missing (will fall back to built-in default)' } else { 'Built-in default' }))
 if ($settlementFenceActive) {

@@ -6,6 +6,82 @@
   for Zhiyin · Time to Think (dsh-video-v2).
 #>
 
+# Shared DSH NEXT Desktop discovery, official plugin-cli runner, UTF-8 JSON helpers, and tool probe helpers
+# for Zhiyin · Time to Think (dsh-video-v2).
+
+function Read-ZhiyinTextUtf8([string]$Path) {
+    $sr = [IO.StreamReader]::new($Path, [Text.UTF8Encoding]::new($false), $true)
+    try { return $sr.ReadToEnd() } finally { $sr.Dispose() }
+}
+
+function Read-ZhiyinJsonUtf8([string]$Path) {
+    return (Read-ZhiyinTextUtf8 $Path | ConvertFrom-Json)
+}
+
+function Write-ZhiyinTextUtf8([string]$Path, [string]$Content) {
+    [IO.File]::WriteAllText($Path, $Content, [Text.UTF8Encoding]::new($false))
+}
+
+function Get-ZhiyinFileSha256([string]$Path) {
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Get-ZhiyinOsArchitecture {
+    try {
+        $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+        if ($arch) { return $arch }
+    } catch {}
+    $raw = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    switch -Regex ([string]$raw) {
+        '^AMD64$|^x86_64$|^X64$' { return 'X64' }
+        '^ARM64$|^aarch64$'       { return 'Arm64' }
+        '^x86$|^i[3-6]86$'        { return 'X86' }
+        default { if ($raw) { return [string]$raw } else { return 'Unknown' } }
+    }
+}
+
+function Stop-ZhiyinProcessTree {
+    param(
+        [Parameter(Mandatory)][int]$RootPid,
+        [int]$WaitMs = 8000
+    )
+    if ($RootPid -le 0) { return $true }
+    try {
+        $tk = Get-Command 'taskkill.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($tk -and $tk.Source) {
+            & $tk.Source /PID $RootPid /T /F 2>$null | Out-Null
+        } else {
+            $p = Get-Process -Id $RootPid -ErrorAction SilentlyContinue
+            if ($p) {
+                try { $p.Kill($true) } catch { try { $p.Kill() } catch {} }
+            }
+        }
+    } catch {}
+
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($WaitMs)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $rootAlive = [bool](Get-Process -Id $RootPid -ErrorAction SilentlyContinue)
+        $childrenAlive = $false
+        try {
+            $children = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $RootPid" -ErrorAction SilentlyContinue)
+            if ($children.Count -gt 0) {
+                $childrenAlive = $true
+                foreach ($c in $children) {
+                    try { Stop-Process -Id ([int]$c.ProcessId) -Force -ErrorAction SilentlyContinue } catch {}
+                }
+            }
+        } catch {}
+        if (-not $rootAlive -and -not $childrenAlive) { return $true }
+        Start-Sleep -Milliseconds 150
+    }
+    $stillRoot = [bool](Get-Process -Id $RootPid -ErrorAction SilentlyContinue)
+    $stillChildren = $false
+    try {
+        $stillChildren = (@(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $RootPid" -ErrorAction SilentlyContinue).Count -gt 0)
+    } catch {}
+    return (-not $stillRoot -and -not $stillChildren)
+}
+
 function Test-ZhiyinDshHome([string]$Path) {
     if (-not $Path) { return $false }
     try {
@@ -59,7 +135,7 @@ function Find-ZhiyinDshHomeCandidates {
             $locFile = Join-Path $env:APPDATA "DSH NEXT\home\$fname"
             if (Test-Path -LiteralPath $locFile -PathType Leaf) {
                 try {
-                    $obj = Get-Content -LiteralPath $locFile -Raw | ConvertFrom-Json
+                    $obj = Read-ZhiyinJsonUtf8 $locFile
                     if ($null -ne $obj.PSObject.Properties['home'] -and $obj.home) {
                         $rawList += [pscustomobject]@{ path = [string]$obj.home; source = "appdata:$fname" }
                     }
@@ -202,6 +278,12 @@ function Invoke-ZhiyinDshPluginCli {
         [Parameter(Mandatory)][string[]]$Arguments,
         [int]$TimeoutMs = 120000
     )
+    if ($env:ZHIYIN_PLUGIN_CLI_TIMEOUT_MS) {
+        $overrideMs = 0
+        if ([int]::TryParse($env:ZHIYIN_PLUGIN_CLI_TIMEOUT_MS, [ref]$overrideMs) -and $overrideMs -gt 0) {
+            $TimeoutMs = $overrideMs
+        }
+    }
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $DshApp.exe
     $psi.UseShellExecute = $false
@@ -217,12 +299,22 @@ function Invoke-ZhiyinDshPluginCli {
     $psi.Arguments = $escaped -join ' '
 
     $proc = [System.Diagnostics.Process]::Start($psi)
+    $procId = $proc.Id
     try {
         $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
         $stderrTask = $proc.StandardError.ReadToEndAsync()
         if (-not $proc.WaitForExit($TimeoutMs)) {
-            try { $proc.Kill() } catch {}
-            throw "DSH NEXT plugin-cli timed out after $($TimeoutMs / 1000)s."
+            $terminated = Stop-ZhiyinProcessTree -RootPid $procId -WaitMs 8000
+            if ($terminated) {
+                try { $null = $proc.WaitForExit(2000) } catch {}
+            }
+            $ex = [System.TimeoutException]::new(
+                "DSH NEXT plugin-cli timed out after $($TimeoutMs / 1000)s (pid=$procId, processTerminated=$terminated)."
+            )
+            $ex.Data['CliTimedOut'] = $true
+            $ex.Data['CliPid'] = $procId
+            $ex.Data['ProcessTerminated'] = $terminated
+            throw $ex
         }
         $stdout = $stdoutTask.GetAwaiter().GetResult()
         $stderr = $stderrTask.GetAwaiter().GetResult()
@@ -240,7 +332,7 @@ function Read-ZhiyinUserConfig([AllowNull()][string]$DshHome) {
     if (-not $DshHome) { return $null }
     $cfgPath = Join-Path $DshHome 'video-v2\config.json'
     if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) { return $null }
-    try { return (Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json) } catch { return $null }
+    try { return (Read-ZhiyinJsonUtf8 $cfgPath) } catch { return $null }
 }
 
 function Get-ZhiyinWingetBinDirs([string]$PackagePattern) {

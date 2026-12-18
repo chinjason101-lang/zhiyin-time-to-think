@@ -37,7 +37,7 @@
 - **时间轴可溯源的 L0 证据体系**：提供 `video_locate`、`video_subtitles`、`video_storyboard`、`video_zoom`、`video_probe`、`video_report` 等 9 个工具，所有引用与画面均锚定到精确秒数。
 - **按需视觉取证与四级隐私边界**：仅在问题确实需要阅读 PPT、图表或屏幕文字时才触发抽帧；严格区分“仅口播”、“禁止取图”、“禁止图片外发（仍可本地抽帧核验）”和“全程本地”。
 - **内建安全与费用护栏**：支持**公网直连**与可选本机代理，具备 IPv4/IPv6 双栈 SSRF 防护、DNS Pinning 防重绑定与强制 TLS 1.2+ 校验；API Key 经 Windows DPAPI 保护；日常云端 ASR 带北京时间自然日预算上限与 SQLite 防重发账本。
-- **完全独立运行**：不依赖任何外部记忆库、个人人格插件或个人历史缓存，在干净的 DSH NEXT Desktop 环境中即可完整运行核心功能。
+- **宿主内独立插件**：仅依赖 **DSH NEXT Desktop** 宿主即可运行，无需任何外部记忆库、个人人格插件或历史缓存。
 
 ---
 
@@ -46,7 +46,7 @@
 | 维度 | `v1.0.0-beta.1` 实际状态 |
 | :--- | :--- |
 | **适配宿主** | DSH NEXT Desktop（**已在 `2.0.24-next` 验证**；尚未验证的未来宿主版本不做兼容性承诺） |
-| **操作系统** | Windows x64 |
+| **操作系统** | Windows x64 *（ARM64 等非 x64 平台在 `v1.0.0-beta.1` 尚未验收）* |
 | **默认语音转写** | **默认采用云端 ASR**，用户配置有效凭据与每日预算后即可使用（当前已支持并推荐**阿里云百炼北京**；知音不与单一云服务商长期绑定） |
 | **本地离线转写** | **独立可选增强**（CrispASR + FireRedASR2-AED FP32 + FireRedVAD；需约 9 GiB 可用物理内存及用户自行下载 Apache-2.0 权重） |
 | **支持媒体源** | 显式授权的本地音视频（≤ 1 GiB）、**B 站（Bilibili）**、**YouTube**（**默认匿名访问，无需 Cookie**；Cookie 仅作必要时手动导入的高级选项，绝不自动读取浏览器 Cookie）。*抖音默认关闭（实验性，不纳入首发支持范围）。* |
@@ -77,8 +77,8 @@
 详细步骤（含阿里云百炼 API Key、北京业务空间标识与预算配置说明）见 [`docs/QUICKSTART.md`](./docs/QUICKSTART.md)。全部脚本默认自动探测 `DSH_HOME`（仅当存在多个 DSH 数据目录时才需显式传入 `-DshHome`）。
 
 1. **准备基础依赖（Windows x64）**：
-   - 安装 **DSH NEXT Desktop**（已在 `2.0.24-next` 验证）
-   - **Node.js `>= 22`**（需要内置 `node:sqlite`）
+   - 安装 **DSH NEXT Desktop**（已在 `2.0.24-next` 验证）并**至少首次启动一次**以初始化数据目录（`profiles\desktop\package.json`）
+   - **Node.js**（须支持无额外启动参数导入 `node:sqlite`；Node 22 系列建议 `>= 22.13`，以 `scripts/doctor.ps1` 实测为准）
    - **FFmpeg / FFprobe**：`winget install Gyan.FFmpeg`
    - **yt-dlp**：`winget install yt-dlp.yt-dlp`
    - **PowerShell 7（`pwsh.exe`）**：`winget install Microsoft.PowerShell`（用于 DPAPI 加密保存云端 ASR 凭据与本机设置面板；缺失时插件安全降级不崩溃）
@@ -94,7 +94,8 @@
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
    ```
-4. **持久安装插件**（安装前请先完全退出 DSH NEXT Desktop；自动调用 DSH 官方 bundle 注册与事务回滚；也可在完成 `doctor.ps1` 检查后，通过 DSH 原生 `install_bundle` 安装自包含完整授权文件的 `plugin/` 目录）：
+   *（如需配置便携工具 `bins` 或可选本机回环代理，建议在首次启动 DSH NEXT 前写入 `<DSH_HOME>\video-v2\config.json`；若在宿主运行后修改，需重启 DSH NEXT 生效。提前说明：如已安装较早注册的 `dsh-video-storyboard`，知音的 `cordis.patch.yml` 会请求禁用它以避免工具冲突。）*
+4. **持久安装插件**（安装前请先完全退出 DSH NEXT Desktop；自动调用 DSH 官方 bundle 注册并做事务备份与核验回滚——若回滚无法确认则保留事务证据目录；也可在完成 `doctor.ps1` 检查并确认当前运行宿主即目标实例后，通过 DSH 原生 `install_bundle` 安装 `<repo>\plugin`）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/install.ps1
    ```
@@ -102,11 +103,14 @@
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
    ```
-6. **打开本机设置面板**（默认中文，右上角可切换英文并自动记住选择；支持配置云端 ASR 凭据、每日预算与自定义 Markdown 报告模板），原生 `install_bundle` 安装后可直接运行 `<DSH_HOME>\profiles\desktop\node_modules\dsh-video-v2\scripts\open-settings.ps1`：
+6. **打开本机设置面板**（默认中文，右上角可切换英文并自动记住选择；云端凭据与每日预算动态生效，无需重启 DSH NEXT；多实例环境请显式传入 `-DshHome "<chosen>"`，面板顶部会显示当前操作目标）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/open-settings.ps1
    ```
-7. **开始使用**：在任意普通工作区会话发送 B 站 / YouTube 链接（默认匿名访问，无需 Cookie），或通过设置面板授权本地音视频（生成 `dsh-video-local:<uuid>`）即可开始分析。
+   *（原生 `install_bundle` 安装后也可运行 `<DSH_HOME>\profiles\desktop\node_modules\dsh-video-v2\scripts\open-settings.ps1 -DshHome "<chosen>"`。）*
+7. **开始使用**：
+   - **B 站 / YouTube**：在任意普通工作区会话发送公开视频链接（默认匿名访问，无需 Cookie）即可分析。
+   - **本地音视频（≤ 1 GiB）**：先打开目标 DSH 会话 → 在设置面板点击**刷新会话**并选择该目标会话 → 由你决定是否允许该文件音频发送至已启用的云端 ASR（可能产生服务商费用）：需要时**先勾选单文件云端授权**，不同意则保持关闭（未勾选且无可用本地 ASR 时任务无法转写，漏选须重新生成）→ 点击**选择媒体** → 点击**复制请求**并粘贴发回**原目标会话**（授权仅绑定该单一会话，不可跨会话通用）。
 
 升级与卸载：
 - 升级：`powershell -ExecutionPolicy Bypass -File scripts/upgrade.ps1`

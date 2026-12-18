@@ -121,6 +121,11 @@ function Extract-JsonObjectLine([string]$Text) {
     return $null
 }
 
+function Read-BundleJsonUtf8([string]$Path) {
+    $sr = [IO.StreamReader]::new($Path, [Text.UTF8Encoding]::new($false), $true)
+    try { return ($sr.ReadToEnd() | ConvertFrom-Json) } finally { $sr.Dispose() }
+}
+
 function Test-BundleDshHome([string]$Path) {
     if (-not $Path) { return $false }
     try {
@@ -139,28 +144,49 @@ function Resolve-BundleDshHome([string]$Explicit) {
         }
         return [pscustomobject]@{ path = $full; source = 'param' }
     }
+
+    $envCandidate = $null
     if ($env:DSH_HOME -and (Test-BundleDshHome $env:DSH_HOME)) {
-        return [pscustomobject]@{ path = [IO.Path]::GetFullPath($env:DSH_HOME); source = 'env:DSH_HOME' }
+        $envCandidate = [pscustomobject]@{ path = [IO.Path]::GetFullPath($env:DSH_HOME); source = 'env:DSH_HOME' }
     }
+
     # Walk up from installed bundle path (covers profiles\desktop\node_modules\dsh-video-v2\scripts and local-plugins\dsh-video-v2\<ver>\scripts)
+    $ancestorCandidate = $null
     $cursor = $PSScriptRoot
     for ($i = 0; $i -lt 8; $i++) {
         $parent = Split-Path -Parent $cursor
         if (-not $parent -or $parent -eq $cursor) { break }
         if (Test-BundleDshHome $parent) {
-            return [pscustomobject]@{ path = [IO.Path]::GetFullPath($parent); source = 'bundle-ancestor' }
+            $ancestorCandidate = [pscustomobject]@{ path = [IO.Path]::GetFullPath($parent); source = 'bundle-ancestor' }
+            break
         }
         $cursor = $parent
     }
+
+    # Detect direct conflict between env:DSH_HOME and installed bundle ancestor
+    if ($envCandidate -and $ancestorCandidate) {
+        if ($envCandidate.path.ToLowerInvariant() -ne $ancestorCandidate.path.ToLowerInvariant()) {
+            throw (New-RecoveryError 'multiple-dsh-homes' (
+                "Conflicting DSH_HOME targets detected (refusing to choose silently). Pass -DshHome '<path>' explicitly:`n  - {0} ({1})`n  - {2} ({3})" -f
+                $envCandidate.path, $envCandidate.source, $ancestorCandidate.path, $ancestorCandidate.source
+            ))
+        }
+        return $ancestorCandidate
+    }
+    if ($ancestorCandidate) {
+        return $ancestorCandidate
+    }
+
     $candidates = @()
     $seen = @{}
     $raw = @()
+    if ($envCandidate) { $raw += $envCandidate }
     if ($env:APPDATA) {
         foreach ($fname in @('desktop-next-location.json', 'desktop-next-last-home.json')) {
             $locFile = Join-Path $env:APPDATA "DSH NEXT\home\$fname"
             if (Test-Path -LiteralPath $locFile -PathType Leaf) {
                 try {
-                    $obj = Get-Content -LiteralPath $locFile -Raw | ConvertFrom-Json
+                    $obj = Read-BundleJsonUtf8 $locFile
                     if ($null -ne $obj.PSObject.Properties['home'] -and $obj.home) {
                         $raw += [pscustomobject]@{ path = [string]$obj.home; source = "appdata:$fname" }
                     }
@@ -197,7 +223,7 @@ function Find-BundleNode([string]$ResolvedHome) {
     $cfgPath = Join-Path $ResolvedHome 'video-v2\config.json'
     if (Test-Path -LiteralPath $cfgPath -PathType Leaf) {
         try {
-            $cfg = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+            $cfg = Read-BundleJsonUtf8 $cfgPath
             if ($null -ne $cfg.PSObject.Properties['bins'] -and $cfg.bins -and $null -ne $cfg.bins.PSObject.Properties['node']) {
                 $val = [string]$cfg.bins.node
                 if ($val -and (Test-Path -LiteralPath $val -PathType Leaf)) {

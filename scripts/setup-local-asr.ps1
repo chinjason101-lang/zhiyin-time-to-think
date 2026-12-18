@@ -33,7 +33,9 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'lib\dsh-discovery.ps1')
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$verifySpec = Get-Content -LiteralPath (Join-Path $repoRoot 'plugin\audio\gateway\model-verification.json') -Raw | ConvertFrom-Json
+$verifySpec = Read-ZhiyinJsonUtf8 (Join-Path $repoRoot 'plugin\audio\gateway\model-verification.json')
+$crispRepoUrl = 'https://github.com/CrispStrobe/CrispASR.git'
+$crispPinnedCommit = 'fc2547e8609ba66b533eb7bf4aaa2a4f90dd795f'
 
 $homeInfo = Resolve-ZhiyinDshHome -DshHome $DshHome
 $DshHome = $homeInfo.path
@@ -106,7 +108,7 @@ if ($DownloadNative -and -not (Test-NativeBinariesReady)) {
     Write-Host "Downloading pinned native runtime ($ReleaseTag) from $baseUrl ..." -ForegroundColor Cyan
     Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsDest -UseBasicParsing
     Invoke-WebRequest -Uri "$baseUrl/$zipName" -OutFile $zipDest -UseBasicParsing
-    $expectedLine = @(Get-Content -LiteralPath $sumsDest | Where-Object { $_ -match [regex]::Escape($zipName) }) | Select-Object -First 1
+    $expectedLine = @((Read-ZhiyinTextUtf8 $sumsDest) -split "\r?\n" | Where-Object { $_ -match [regex]::Escape($zipName) }) | Select-Object -First 1
     if (-not $expectedLine -or $expectedLine -notmatch '^([0-9a-fA-F]{64})\s+') {
         throw "Could not find SHA-256 entry for $zipName in SHA256SUMS.txt"
     }
@@ -146,7 +148,7 @@ if ($SetupVenv) {
     & $venvPython -m pip install --upgrade pip
     & $venvPython -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0 torchaudio==2.10.0
     if ($LASTEXITCODE -ne 0) { throw 'Failed to install CPU torch/torchaudio' }
-    & $venvPython -m pip install numpy kaldiio sentencepiece gguf huggingface_hub
+    & $venvPython -m pip install numpy kaldiio kaldi-native-fbank sentencepiece soundfile textgrid transformers cn2an gguf huggingface_hub
     if ($LASTEXITCODE -ne 0) { throw 'Failed to install Local ASR helper packages' }
     Write-Host "Python venv ready at $venvDir" -ForegroundColor Green
 }
@@ -225,10 +227,33 @@ if ($ConvertGguf) {
         if (-not (Test-Path -LiteralPath (Join-Path $crispSourceDir 'models\convert-firered-asr-to-gguf.py') -PathType Leaf)) {
             $gitExe = Find-ZhiyinTool -Name 'git.exe' -DshHome $DshHome
             if (-not $gitExe) { throw 'git.exe is required to clone CrispASR (or pass -CrispAsrDir <path>)' }
-            Write-Host 'Cloning CrispASR (MIT) for canonical tensor naming...' -ForegroundColor Cyan
             $null = New-Item -ItemType Directory -Force -Path $sourceDir
-            & $gitExe clone --depth 1 https://github.com/CrispASR/CrispASR.git $crispSourceDir
-            if ($LASTEXITCODE -ne 0) { throw 'git clone CrispASR failed' }
+            if ((Test-Path -LiteralPath $crispSourceDir) -and -not (Test-Path -LiteralPath (Join-Path $crispSourceDir '.git'))) {
+                $existingItems = @(Get-ChildItem -LiteralPath $crispSourceDir -Force -ErrorAction SilentlyContinue)
+                if ($existingItems.Count -eq 0) {
+                    Remove-Item -LiteralPath $crispSourceDir -Force
+                } else {
+                    throw "Existing CrispASR directory is missing models\convert-firered-asr-to-gguf.py: $crispSourceDir"
+                }
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $crispSourceDir '.git'))) {
+                Write-Host "Cloning CrispStrobe/CrispASR (MIT, pinned commit $crispPinnedCommit) for canonical tensor naming..." -ForegroundColor Cyan
+                & $gitExe clone $crispRepoUrl $crispSourceDir
+                if ($LASTEXITCODE -ne 0) { throw "git clone $crispRepoUrl failed" }
+            }
+            & $gitExe -C $crispSourceDir checkout $crispPinnedCommit
+            if ($LASTEXITCODE -ne 0) { throw "git checkout pinned CrispASR commit $crispPinnedCommit failed" }
+            $actualCrispHead = (& $gitExe -C $crispSourceDir rev-parse HEAD 2>$null).Trim()
+            if ($actualCrispHead -ne $crispPinnedCommit) {
+                throw "CrispASR HEAD mismatch: expected $crispPinnedCommit, got $actualCrispHead"
+            }
+        }
+        $crispConvScript = Join-Path $crispSourceDir 'models\convert-firered-asr-to-gguf.py'
+        if (-not (Test-Path -LiteralPath $crispConvScript -PathType Leaf)) {
+            throw "CrispASR conversion script missing after checkout: $crispConvScript"
+        }
+        if ((Read-ZhiyinTextUtf8 $crispConvScript) -notmatch 'def\s+shorten_name\s*\(') {
+            throw "CrispASR conversion script does not contain required shorten_name function: $crispConvScript"
         }
         $pyForConv = if (Test-Path -LiteralPath $venvPython -PathType Leaf) { $venvPython } else { Resolve-BasePython }
         if (Test-Path -LiteralPath $ggufPath) { Remove-Item -LiteralPath $ggufPath -Force }
@@ -279,7 +304,7 @@ if (-not $venvOk) { $allOk = $false }
 if ($WriteConfig) {
     $null = New-Item -ItemType Directory -Force -Path $dataRoot
     $cfgPath = Join-Path $dataRoot 'config.json'
-    $cfg = if (Test-Path -LiteralPath $cfgPath -PathType Leaf) { Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
+    $cfg = if (Test-Path -LiteralPath $cfgPath -PathType Leaf) { Read-ZhiyinJsonUtf8 $cfgPath } else { [pscustomobject]@{} }
     $localObj = [ordered]@{
         enabled = $true
         root = $localAsrRoot
@@ -288,7 +313,7 @@ if ($WriteConfig) {
     }
     if ($null -ne $cfg.PSObject.Properties['localAsr']) { $cfg.localAsr = $localObj }
     else { $cfg | Add-Member -NotePropertyName localAsr -NotePropertyValue $localObj }
-    [IO.File]::WriteAllText($cfgPath, (($cfg | ConvertTo-Json -Depth 8) + "`n"), [Text.UTF8Encoding]::new($false))
+    Write-ZhiyinTextUtf8 $cfgPath (($cfg | ConvertTo-Json -Depth 8) + "`n")
     Write-Host "Updated $cfgPath" -ForegroundColor Green
 }
 

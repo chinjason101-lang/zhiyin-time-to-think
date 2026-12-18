@@ -46,7 +46,7 @@ $useOfficialCli = [bool]($dshApp -and $dshApp.hasPluginCli)
 $method = 'transactional-fallback'
 
 if ($useOfficialCli) {
-    $pkgCheck = if (Test-Path -LiteralPath $profilePkgPath) { Get-Content -LiteralPath $profilePkgPath -Raw | ConvertFrom-Json } else { $null }
+    $pkgCheck = if (Test-Path -LiteralPath $profilePkgPath) { Read-ZhiyinJsonUtf8 $profilePkgPath } else { $null }
     $hasDep = [bool]($pkgCheck -and $null -ne $pkgCheck.PSObject.Properties['dependencies'] -and $pkgCheck.dependencies -and ($null -ne $pkgCheck.dependencies.PSObject.Properties[$pkgName]))
     if ($hasDep) {
         $cliResult = Invoke-ZhiyinDshPluginCli -DshApp $dshApp -DshHome $DshHome -Arguments @('remove', $pkgName)
@@ -69,7 +69,7 @@ if (Test-Path -LiteralPath $officialLink) {
 
 $utf8NoBom = [Text.UTF8Encoding]::new($false)
 if (Test-Path -LiteralPath $profilePkgPath) {
-    $pkgObj = [IO.File]::ReadAllText($profilePkgPath, $utf8NoBom) | ConvertFrom-Json
+    $pkgObj = Read-ZhiyinJsonUtf8 $profilePkgPath
     $changed = $false
     if ($null -ne $pkgObj.PSObject.Properties['dependencies'] -and $pkgObj.dependencies -and ($null -ne $pkgObj.dependencies.PSObject.Properties[$pkgName])) {
         $pkgObj.dependencies.PSObject.Properties.Remove($pkgName)

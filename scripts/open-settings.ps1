@@ -40,7 +40,10 @@ $installedPanel = Join-Path $DshHome 'profiles\desktop\node_modules\dsh-video-v2
 if (Test-Path -LiteralPath $installedPanel -PathType Leaf) { $panel = $installedPanel }
 
 $dataRoot = Join-Path $DshHome 'video-v2\owner'
-$argsList = @('-NoLogo', '-NoProfile', '-STA', '-File', $panel, '-DataRoot', $dataRoot)
+if (-not $VerifyLayout) {
+    Write-Host ("Target DSH_HOME : {0} [{1}]" -f $DshHome, $homeInfo.source) -ForegroundColor Cyan
+}
+$argsList = @('-NoLogo', '-NoProfile', '-STA', '-File', $panel, '-DataRoot', $dataRoot, '-DshHome', $DshHome)
 if ($Language) { $argsList += @('-Language', $Language) }
 if ($VerifyLayout) { $argsList += '-VerifyLayout' }
 

@@ -1,6 +1,7 @@
 ﻿#Requires -Version 7.0
 param(
     [Parameter(Mandatory)][string] $DataRoot,
+    [string] $DshHome = '',
     [ValidateSet('','zh-CN','en')][string] $Language = '',
     [switch] $VerifyLayout
 )
@@ -31,10 +32,11 @@ Add-Type -AssemblyName PresentationFramework
                Foreground="#21466B" MinHeight="35"/>
     <ScrollViewer VerticalScrollBarVisibility="Auto">
       <StackPanel>
-        <DockPanel Margin="0,0,0,13">
+        <DockPanel Margin="0,0,0,4">
           <Button x:Name="LangToggle" DockPanel.Dock="Right" VerticalAlignment="Center" MinWidth="88" Content="EN"/>
           <TextBlock x:Name="TitleHeading" Text="知音 · Time to Think 本机设置" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </DockPanel>
+        <TextBlock x:Name="TargetBanner" Margin="0,0,0,12" Foreground="#4A5568" FontSize="12" TextWrapping="Wrap"/>
         <GroupBox x:Name="CloudCredGroup" Header="云端 ASR 凭据（当前推荐：阿里云百炼 · 北京）">
           <StackPanel>
             <TextBlock x:Name="KeyState" Margin="0,0,0,8"/>
@@ -115,7 +117,7 @@ Add-Type -AssemblyName PresentationFramework
 
 $window = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($xaml))
 $controls = @{}
-foreach ($name in 'Notice','LangToggle','TitleHeading','CloudCredGroup','WorkspacePrompt','WorkspaceLabel','CloudCredHint',
+foreach ($name in 'Notice','LangToggle','TitleHeading','TargetBanner','CloudCredGroup','WorkspacePrompt','WorkspaceLabel','CloudCredHint',
     'KeyEntry','KeyState','KeyDisable','KeySave',
     'DailyBudgetGroup','DailyBudgetStatus','DailyBudgetAmount','DailyBudgetSave','DailyBudgetOff','DailyBudgetHint',
     'CookieGroup','CookieHint','BilibiliState','BilibiliImport','BilibiliDisable',
@@ -131,6 +133,7 @@ $script:i18n = @{
     'zh-CN' = @{
         WindowTitle       = '知音 · Time to Think 本机设置'
         TitleHeading      = '知音 · Time to Think 本机设置'
+        TargetBannerFmt   = '当前操作目标：{0}'
         LangToggle        = 'EN'
         CloudCredGroup    = '云端 ASR 凭据（当前推荐：阿里云百炼 · 北京）'
         WorkspacePrompt   = '阿里云百炼北京业务空间标识（可直接粘贴完整北京 API 域名或仅前缀，如 <workspace>.cn-beijing.maas.aliyuncs.com）'
@@ -222,6 +225,7 @@ $script:i18n = @{
     'en' = @{
         WindowTitle       = 'Zhiyin · Time to Think — Local Settings'
         TitleHeading      = 'Zhiyin · Time to Think — Local Settings'
+        TargetBannerFmt   = 'Active target: {0}'
         LangToggle        = '中文'
         CloudCredGroup    = 'Cloud ASR Credentials (Recommended: Alibaba Cloud Bailian · Beijing)'
         WorkspacePrompt   = 'Bailian Beijing workspace label (paste prefix or full Beijing API domain, e.g. <workspace>.cn-beijing.maas.aliyuncs.com)'
@@ -319,9 +323,17 @@ function T([string] $Key) {
     return $script:i18n[$script:lang][$Key]
 }
 
+$script:targetDisplay = if ($DshHome) {
+    $DshHome
+} else {
+    $norm = [IO.Path]::GetFullPath($DataRoot)
+    if ($norm -match '[\\/]video-v2[\\/]owner$') { Split-Path -Parent (Split-Path -Parent $norm) } else { $norm }
+}
+
 function Apply-Language {
     $window.Title = T 'WindowTitle'
     $controls.TitleHeading.Text = T 'TitleHeading'
+    $controls.TargetBanner.Text = (T 'TargetBannerFmt') -f $script:targetDisplay
     $controls.LangToggle.Content = T 'LangToggle'
     $controls.CloudCredGroup.Header = T 'CloudCredGroup'
     $controls.WorkspacePrompt.Text = T 'WorkspacePrompt'
