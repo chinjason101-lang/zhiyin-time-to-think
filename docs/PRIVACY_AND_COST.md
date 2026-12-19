@@ -30,3 +30,15 @@ Zhiyin strictly separates four levels of user privacy instructions—never confl
 - Every cloud request is pre-reserved in an atomic SQLite ledger (`bailian-daily.sqlite`) with idempotency keys (`owner + authorizationVersion + sourceKey + sample range`) so retries or crashes do not trigger silent duplicate paid uploads.
 - If a response is interrupted before settlement is confirmed, the gateway pauses further cloud dispatches (`pending`) until reconciled rather than blindly retrying and double-charging you.
 - Actual billing is always determined by the cloud provider's official pricing for your account; Zhiyin's local ledger is a conservative safety estimate.
+
+## Billing checks for completed speech
+
+A final, internally consistent usage vector can decrease from an earlier peak. For each token count Zhiyin tolerates a drop of up to the larger of four tokens and 2% of its peak. Duration may also be corrected. This is a local estimation rule. The [Beijing list price](https://help.aliyun.com/zh/model-studio/qwen-audio-3-1-asr-flash) and your provider bill remain the reference.
+
+When the authenticated response ends with complete timestamped speech but usage cannot be priced, the transcript can still be delivered. The higher of the original reservation and the estimate from valid observed peaks stays allocated. Other work may continue within the remaining estimate. A lost connection, an unresolved dispatch or an unreadable ledger calls for diagnosis before further Cloud uploads. Local ASR has a separate gateway for new work.
+
+For a read-only review run `scripts/recover-task.ps1 -Status` in PowerShell. Match the request ID against your own bill. Leaving an unpriced item alone is safe. Only the owner, after verifying the charge and closing DSH, may record it with `-Reconcile -JobId <job> -Disposition billed-external -AmountCny <verified-yuan> -ConfirmReconcile`. A verified zero uses `-Disposition unbilled`. This updates accounting without altering the transcript. Do not share recovery output, provider IDs or billing notes publicly.
+
+## Reusing public material
+
+A trusted current owner can request another report from verified anonymous public video evidence. The original membership, source policy, authorization and role still apply. Archiving alone does not start background work or revoke public evidence. A private grant or a login-only source cannot be shared this way. An ordinary resend can reuse an earlier selection. A report based on a selection identifies its scope. Asking to process a different range, a full video or a deliberate redo can cause new charges. An explicit Local request never authorizes a Cloud fallback.

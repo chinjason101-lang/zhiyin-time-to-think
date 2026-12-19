@@ -1,5 +1,13 @@
 # Architecture & Security Boundaries / 系统架构与安全边界
 
+## Recovery and source integrity
+
+The plugin records the authenticated request separately from the media, recognition and report stages. When a user resends a link it checks current authorization and any earlier evidence before processing. Only verified anonymous media may supply a result to another authorized conversation. A new report carries the current request identity. Revocation, role changes and private media remain boundaries.
+
+A daily Cloud request reserves budget before dispatch. A complete verified transcript with missing or inconsistent pricing is recorded as `terminal-unpriced`. Its accounting hold survives restart. A truly unresolved request remains pending. Local work has an independent gateway directory and never moves an existing task binding.
+
+`plugin/audio/frozen-sources.json` retains historical upstream source identifiers. The derived hashes identify the public audio files in this version and the four separately released native files. Text line endings follow `.gitattributes`. The release ZIP contains the native files and licenses only.
+
 ## 1. High-Level Pipeline
 
 ```mermaid

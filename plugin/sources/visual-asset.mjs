@@ -164,7 +164,8 @@ export function createVisualAssets({ sites, bins, policy, db }) {
       requireEvidence(!dryRun);
       await check();
       const requestSignal = AbortSignal.any([signal,AbortSignal.timeout(90000)]);
-      const item = await sites.open(task.url,{ signal:requestSignal, allowSiteLogin:false });
+      const item = await sites.open(task.url,{ signal:requestSignal, allowSiteLogin:false, visualMaxSide:policy.maxSide,
+        boundAudio:binding.audio, boundVideo:binding.video });
       try {
         const track = item.visualTrack(policy.maxSide,Math.min(policy.maxBytes,policy.maxWholeBytes));
         requireEvidence(track && same(track.binding,binding) && same(item.metadata.identity,source.identity));

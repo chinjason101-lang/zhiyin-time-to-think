@@ -12,6 +12,11 @@ const original = Symbol.for('cordis.original');
 const nativeEndpoint = 'session/prompt';
 const activeRequests = new WeakSet();
 
+// This version of the native protocol has exactly one Host owner. Unknown
+// account-scoped principal variants must never collapse into that realm.
+export const hostOwner = principal => principal?.kind==='owner' &&
+  Object.keys(principal).length===1 && Object.hasOwn(principal,'kind');
+
 export function remotePromptAlreadyCaptured(request) {
   return !!request && typeof request === 'object' && activeRequests.has(request);
 }
@@ -32,7 +37,7 @@ export async function checkPinnedRemoteCarrier(packageJsonPath) {
 }
 
 function remoteScope(loader, peer, peerPrototype, observe) {
-  const owner = peer?.principal?.kind === 'owner';
+  const owner = hostOwner(peer?.principal);
   observe('owner', owner);
   if (!owner) return false;
   const nativePeer = peer.interactions === 'answer' && !!peer.signal && !peer.signal.aborted &&
@@ -75,7 +80,16 @@ function remoteScope(loader, peer, peerPrototype, observe) {
   }
 }
 
-function checkedPrompt(loader, prepared, peerPrototype, observe) {
+function nativePromptShape(prepared, request) {
+  const invocation = prepared.invocation;
+  return prepared.descriptor?.namespace === 'session' && prepared.descriptor.method === 'prompt' &&
+    prepared.descriptor.service === 'sessionController' && prepared.descriptor.mode === undefined &&
+    invocation?.request?.namespace === 'session' && invocation.request.method === 'prompt' && !invocation.signal?.aborted &&
+    isNativeSessionId(request.sessionId) &&
+    Array.isArray(request.content) && !!request.content.length;
+}
+
+function checkedRemotePrompt(loader, prepared, peerPrototype, observe) {
   if (prepared?.endpoint !== nativeEndpoint) return;
   const request = prepared.args?.[0];
   // The ID limits this hook to the mobile call shape. Only the authenticated
@@ -83,58 +97,83 @@ function checkedPrompt(loader, prepared, peerPrototype, observe) {
   if (!request || !isNativeVideoRequestId(request.requestId) || !request.requestId.startsWith('aa.')) return;
   observe('prepared', true);
   const invocation = prepared.invocation;
-  const shape = prepared.descriptor?.namespace === 'session' && prepared.descriptor.method === 'prompt' &&
-    prepared.descriptor.service === 'sessionController' && prepared.descriptor.mode === undefined &&
-    invocation?.request?.namespace === 'session' && invocation.request.method === 'prompt' && !invocation.signal?.aborted &&
-    isNativeSessionId(request.sessionId) &&
-    Array.isArray(request.content) && !!request.content.length;
+  const shape = nativePromptShape(prepared, request);
   observe('native-shape', shape);
   if (!shape || !remoteScope(loader, invocation.peer, peerPrototype, observe)) return;
   return request;
 }
 
-// Hook the validated Native Gateway invocation, which the installed Remote
-// carrier reaches even though it bound dispatchRpc during its own startup.
+function nativeConnectionOrigin(connection, prepared, request, peerPrototype) {
+  if (prepared?.endpoint !== nativeEndpoint || !isNativeVideoRequestId(request?.requestId) ||
+      request.requestId.startsWith('aa.') || !['queue', 'steer'].includes(request.mode) ||
+      !nativePromptShape(prepared, request) || !prepared.invocation.signal) return;
+  const peer = prepared.invocation.peer;
+  if (!hostOwner(peer?.principal) || !peer.signal || peer.signal.aborted ||
+      Object.getPrototypeOf(peer) !== peerPrototype) return;
+  if (peer === connection.browserPeer) return 'native-browser-owner';
+  // HostConnectionService registers only authenticated API Peers in this map.
+  if (connection.peers instanceof Map && connection.peers.get(peer.id)?.peer === peer) return 'native-api-owner';
+}
+
+// This gateway stage has resolved the endpoint and authenticated its Peer.
+// It also serves the Remote carrier's early-bound dispatchRpc.
 export function attachRemoteIngress(ctx, { runPrompt, pinnedCarrier, observe = () => {} } = {}) {
   const diagnostic = (stage, ok) => {
     try { observe(stage, ok === true); } catch { /* Diagnostics do not participate in authorization. */ }
   };
-  const unmounted = reason => ({ active: false, reason, close() {} });
-  if (pinnedCarrier !== true || typeof runPrompt !== 'function') return unmounted('remote-carrier-not-verified');
-  const loader = service(ctx, 'loader');
+  const unmounted = reason => ({ active: false, remoteActive: false, reason, remoteReason: reason, close() {} });
+  if (typeof runPrompt !== 'function') return unmounted('native-gateway-hook-unavailable');
   const gateway = service(ctx, 'typertGateway')?.[original];
-  const connection = service(ctx, 'connection');
-  const browserPeer = (connection?.[original] ?? connection)?.browserPeer;
+  const connectionView = service(ctx, 'connection');
+  const connection = connectionView?.[original] ?? connectionView;
+  const browserPeer = connection?.browserPeer;
   const peerPrototype = browserPeer && Object.getPrototypeOf(browserPeer);
-  if (!peerPrototype || typeof loader?.locate !== 'function' || typeof loader.entries !== 'function' ||
-      !gateway || typeof gateway.invokePrepared !== 'function' ||
+  if (!peerPrototype || !gateway || typeof gateway.invokePrepared !== 'function' ||
       typeof gateway.prepareInvocation !== 'function' || typeof gateway.invokeRpc !== 'function' ||
       Object.hasOwn(gateway, 'invokePrepared')) return unmounted('native-gateway-hook-unavailable');
+  const remoteLoader = () => {
+    if (pinnedCarrier !== true) return;
+    const loader = service(ctx, 'loader');
+    if (typeof loader?.locate === 'function' && typeof loader?.entries === 'function') return loader;
+  };
   const native = gateway.invokePrepared;
   let closing = false;
   async function invokePrepared(prepared, ...rest) {
-    const request = closing ? undefined : checkedPrompt(loader, prepared, peerPrototype, diagnostic);
-    if (!request) return native.call(this, prepared, ...rest);
+    const request = prepared?.args?.[0];
+    if (closing || remotePromptAlreadyCaptured(request)) return native.call(this, prepared, ...rest);
+    const nativeOrigin = nativeConnectionOrigin(connection, prepared, request, peerPrototype);
+    const loader = !nativeOrigin && typeof request?.requestId === 'string' &&
+      request.requestId.startsWith('aa.') && remoteLoader();
+    const remoteRequest = loader &&
+      checkedRemotePrompt(loader, prepared, peerPrototype, diagnostic);
+    const origin = nativeOrigin ?? (remoteRequest ? 'native-remote-owner' : undefined);
+    if (!origin) return native.call(this, prepared, ...rest);
     let invoked = false;
     const callNative = async () => {
-      if (invoked) throw Error('Native Remote prompt was already invoked');
+      if (invoked) throw Error('Native prompt was already invoked');
       invoked = true;
       activeRequests.add(request);
       try { return await native.call(this, prepared, ...rest); }
       finally { activeRequests.delete(request); }
     };
     try {
-      diagnostic('capture-entered', true);
-      return await runPrompt(request, callNative, {
-        signal: prepared.invocation.signal, origin: 'native-remote-owner',
-      });
+      diagnostic(nativeOrigin ? `${nativeOrigin}-capture-entered` : 'capture-entered', true);
+      return await runPrompt(request, callNative, { signal: prepared.invocation.signal, origin });
     } finally {
       if (!invoked) await prepared.invocation.close();
     }
   }
   Object.defineProperty(gateway, 'invokePrepared', { value: invokePrepared, configurable: true, writable: true });
-  return { active: true, close() {
-    closing = true;
-    if (Object.getOwnPropertyDescriptor(gateway, 'invokePrepared')?.value === invokePrepared) delete gateway.invokePrepared;
-  } };
+  return {
+    active: true,
+    get remoteActive() { return !!remoteLoader(); },
+    get remoteReason() {
+      if (pinnedCarrier !== true) return 'remote-carrier-not-verified';
+      if (!remoteLoader()) return 'native-loader-unavailable';
+    },
+    close() {
+      closing = true;
+      if (Object.getOwnPropertyDescriptor(gateway, 'invokePrepared')?.value === invokePrepared) delete gateway.invokePrepared;
+    },
+  };
 }

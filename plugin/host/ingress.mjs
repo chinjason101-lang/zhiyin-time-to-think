@@ -1,12 +1,13 @@
 import { sha256 } from './util.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isNativeVideoRequestId } from '../native-request-id.mjs';
+import { remotePromptAlreadyCaptured,hostOwner } from './remote-ingress.mjs';
 
 const signature = content => sha256(JSON.stringify(content));
 const keyOf = (session, request) => JSON.stringify([session,request]);
 const userEvent = (event, row) => event.seq >= row.firstSeq && event.type === 'user/message' &&
   event.data?.source?.kind === 'user' && event.data.source.rpcId === row.request &&
-  (!event.data.source.principal || event.data.source.principal.kind === 'owner') &&
+  (!event.data.source.principal || hostOwner(event.data.source.principal)) &&
   signature(event.data.content) === row.digest;
 const inputMessages = Object.freeze({
   'video-object-required': '这个 B 站列表地址没有选中单条视频。请复制带有 BV 号的播放页地址。',
@@ -28,6 +29,9 @@ export function attachIngress(ctx, {db,authority,parse,accept,prepare,onActivity
   const get = db.prepare('SELECT * FROM ingress WHERE session=? AND request=?');
   const insert = db.prepare('INSERT OR IGNORE INTO ingress VALUES(?,?,?,?,?,?)');
   const mark = db.prepare('UPDATE ingress SET state=? WHERE session=? AND request=?');
+  db.exec("CREATE TABLE IF NOT EXISTS video_intake_trace(session TEXT,request TEXT,channel TEXT,stage TEXT,PRIMARY KEY(session,request))");
+  const trace=db.prepare("INSERT INTO video_intake_trace VALUES(?,?,?,?) ON CONFLICT(session,request) DO UPDATE SET stage=excluded.stage");
+  const stage=db.prepare("UPDATE video_intake_trace SET stage=? WHERE session=? AND request=?");
   const getApproval = db.prepare('SELECT approval FROM ingress_approval WHERE session=? AND request=?');
   const insertApproval = db.prepare('INSERT INTO ingress_approval VALUES(?,?,?)');
   const recoveryRows = db.prepare("SELECT * FROM ingress WHERE session=? AND state IN ('accepted','prepared')");
@@ -62,8 +66,15 @@ export function attachIngress(ctx, {db,authority,parse,accept,prepare,onActivity
     if (!logged || !live || live.kind!==scope.kind || live.role!==scope.role ||
       live.workspaceId!==scope.workspaceId || live.sessionId!==scope.sessionId ||
       live.canonicalPath!==scope.canonicalPath || live.approvalId!==scope.approvalId || disposed) return;
-    await accept({scope,event:hit,requestId:row.request,plan:parse(hit.data.content),preflight:preflightFor(row,ticketApproval)});
+    try {
+      await accept({scope,event:hit,requestId:row.request,plan:parse(hit.data.content),preflight:preflightFor(row,ticketApproval)});
+    } catch(error) {
+      stage.run('registration-failed',row.session,row.request);
+      throw error;
+    }
     mark.run('admitted',row.session,row.request);
+    stage.run('admitted',row.session,row.request);
+    onActivity(session);
   }
   const schedule = (session,row) => {
     tail = tail.then(() => inspect(session,row)).catch(onError);
@@ -73,7 +84,7 @@ export function attachIngress(ctx, {db,authority,parse,accept,prepare,onActivity
     if (!session || !authority.membership(session.id)) return;
     for (const row of recoveryRows.all(session.id)) schedule(session,row);
   }
-  async function captureOwnerPrompt(request,invokeNative) {
+  async function captureOwnerPrompt(request,invokeNative,{origin='native-controller-owner'}={}) {
     if (disposed || !request?.content?.length)return invokeNative();
     const plan = parse(request.content);
     if (!plan) return invokeNative();
@@ -106,6 +117,7 @@ export function attachIngress(ctx, {db,authority,parse,accept,prepare,onActivity
       try {
         insert.run(request.sessionId,request.requestId,current.space.id,s?.seq ?? 0,digest,'prepared');
         insertApproval.run(request.sessionId,request.requestId,current.approvalId);
+        trace.run(request.sessionId,request.requestId,origin,'captured');
         db.exec('COMMIT');
       } catch (error) {
         db.exec('ROLLBACK');
@@ -142,8 +154,11 @@ export function attachIngress(ctx, {db,authority,parse,accept,prepare,onActivity
   }
   async function prompt(request,...rest) {
     const invoke=()=>prior.call(this,request,...rest);
-    if(this.ctx?.invocation?.peer?.principal?.kind!=='owner' && !isAgentsAnywhereOwner?.(this.ctx,request))return invoke();
-    return captureOwnerPrompt(request,invoke);
+    if(remotePromptAlreadyCaptured(request))return invoke();
+    if(hostOwner(this.ctx?.invocation?.peer?.principal)&&!this.ctx.invocation.peer.signal?.aborted &&
+      !this.ctx.invocation.signal?.aborted)return captureOwnerPrompt(request,invoke);
+    if(isAgentsAnywhereOwner?.(this.ctx,request))return captureOwnerPrompt(request,invoke,{origin:'paired-aa-owner'});
+    return invoke();
   }
   Object.defineProperty(prompt,'videoV2Ingress',{value:true});
   Object.defineProperty(controller,'prompt',{configurable:true,writable:true,value:prompt});
@@ -160,7 +175,7 @@ export function attachIngress(ctx, {db,authority,parse,accept,prepare,onActivity
     trustedClaim(session,message) {
       const request=message?.source?.rpcId;
       if(message?.source?.kind!=='user' || !isNativeVideoRequestId(request) ||
-          message.source.principal && message.source.principal.kind!=='owner')return false;
+          message.source.principal && !hostOwner(message.source.principal))return false;
       const ticket=get.get(session.id,request), live=authority.identify(session);
       return !!ticket && ticket.state!=='rejected' && !!live && ticket.workspace===live.workspaceId &&
         getApproval.get(session.id,request)?.approval===live.approvalId && ticket.digest===signature(message.content);

@@ -21,6 +21,7 @@ param(
     [switch]$Reconcile,
     [string]$JobId,
     [string]$Disposition = '',
+    [string]$AmountCny = '',
     [string]$Note = '',
     [switch]$ConfirmReconcile,
     [switch]$Json
@@ -278,6 +279,7 @@ try {
             throw (New-RecoveryError 'invalid-disposition' "Invalid -Disposition '$Disposition'. Expected one of: unbilled, billed-external, abandoned.")
         }
         $nodeArgs += @('--reconcile', '--job', $JobId, '--disposition', $Disposition)
+        if ($AmountCny) { $nodeArgs += @('--amount-cny', $AmountCny) }
         if ($Note) { $nodeArgs += @('--note', $Note) }
         if ($ConfirmReconcile) { $nodeArgs += '--confirm' }
     }
@@ -333,6 +335,10 @@ if ($Reconcile) {
     Write-Host ("Task ID           : {0}" -f $data.taskId)
     Write-Host ("Disposition       : {0} (accounted toward daily budget: {1})" -f $data.disposition, $data.accountedYuan)
     Write-Host ("Audit Actions     : ledger={0}, result={1}, journal={2}" -f $data.ledgerAction, $data.resultAction, $data.journalAction)
+    if ($null -ne $data.PSObject.Properties['contentPreserved'] -and $data.contentPreserved) {
+        Write-Host $data.nextStep -ForegroundColor Green
+        exit 0
+    }
     Write-Host ("Fence Cleared     : {0} (remaining pending={1}, unconfirmed={2}, incomplete={3})" -f $data.fenceCleared, $data.remainingPendingCount, $data.remainingUnconfirmedCount, $data.remainingIncompleteCount)
     Write-Host ("Next Step         : {0}" -f $data.nextStep) -ForegroundColor Green
     exit 0
@@ -346,6 +352,13 @@ Write-Host ("Gateway Lock      : {0}" -f $(if ($data.gatewayBusy) { 'BUSY (wait 
 Write-Host ("Settlement Fence  : {0}" -f $(if ($data.fenceActive) { 'ACTIVE (admission-blocked.json present)' } else { 'Clear' }))
 if ($data.journalCorrupted) {
     Write-Warning 'Gateway events.jsonl appears corrupted or truncated. Do NOT delete files; inspect manually before resuming.'
+}
+if ($null -ne $data.PSObject.Properties['completedCharges']) {
+    foreach ($item in @($data.completedCharges)) {
+        if ($null -eq $item -or $item.reviewed) { continue }
+        Write-Host ("Completed transcript, bill not verified | JobId={0} RequestId={1} {2} Hold={3} CNY" -f $item.jobId,$item.requestId,$item.day,($item.reservedNanoCny/1000000000)) -ForegroundColor Yellow
+        Write-Host 'No redispatch required. Only the owner may record a verified charge with -Reconcile -JobId <id> -Disposition billed-external -AmountCny <amount> -ConfirmReconcile.'
+    }
 }
 Write-Host ("Pending Cloud Rows: {0}" -f @($data.pendingAttempts).Count)
 Write-Host ("Unconfirmed Jobs  : {0}" -f @($data.unconfirmedJobs).Count)

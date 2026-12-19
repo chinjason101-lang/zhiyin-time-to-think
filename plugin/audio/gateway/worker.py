@@ -82,6 +82,18 @@ def durable_json(path, value, *, atomic=False):
         staging.replace(path)
 
 
+def tokenizer_from_bytes():
+    """Limit the Windows filename workaround to FireRed tokenizer construction."""
+    import sentencepiece as spm
+
+    def load(processor, filename):
+        # The native filename overload uses a narrow Windows path. pathlib
+        # reads the already verified model via the Unicode filesystem API.
+        return processor.LoadFromSerializedProto(Path(filename).read_bytes())
+
+    return patch.object(spm.SentencePieceProcessor, "Load", load)
+
+
 class Engine:
     def __init__(self, settings, artifacts):
         site.addsitedir(str(VENV))
@@ -109,7 +121,8 @@ class Engine:
             raise RuntimeError("Fixed Windows CPU software and device requirements not met")
         self.config = FireRedAsr2Config(use_gpu=False, use_half=False, beam_size=3, nbest=1, return_timestamp=True)
         verified = fixed.verify_snapshot()
-        self.model = self.profile.load_aed(torch, FireRedAsr2, self.config, fixed, True)
+        with tokenizer_from_bytes():
+            self.model = self.profile.load_aed(torch, FireRedAsr2, self.config, fixed, True)
         params = list(self.model.model.parameters())
         decoder = self.model.model.decoder
         if (sum(p.numel() for p in params) != REQUIRED_PARAMETERS or

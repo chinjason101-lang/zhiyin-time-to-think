@@ -305,6 +305,9 @@ async function createHostFixture({ localReady = false, handoverCheckpoint } = {}
     for (const f of ['opt0c_native.exe', 'libomp.dll', 'libc++.dll', 'libunwind.dll']) writeFileSync(join(nativeDir, f), 'stub');
     writeFileSync(join(aedDir, 'dict.txt'), 'stub');
     writeFileSync(join(aedDir, 'train_bpe1000.model'), 'stub');
+    for (const dir of [aedDir, vadDir]) writeFileSync(join(dir, 'cmvn.ark'), 'stub');
+    mkdirSync(join(srcDir, 'fireredasr2s', 'fireredasr2'), {recursive:true});
+    writeFileSync(join(srcDir, 'fireredasr2s', 'fireredasr2', 'asr.py'), '');
     writeFileSync(join(vadDir, 'model.pth.tar'), 'stub');
     const ggufPath = join(modelsDir, 'firered-aed-fp32.gguf');
     writeFileSync(ggufPath, '');

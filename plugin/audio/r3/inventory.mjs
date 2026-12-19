@@ -154,7 +154,8 @@ export async function inventory(g, binding) {
       const receipt = await json(join(directory,'cloud-receipt.json')).catch(error=>{
         if(error.code!=='ENOENT')throw error;
       });
-      if (['completed', 'incomplete-timestamps', noWordsState].includes(receipt?.state)) attempt.recoveredDaily = true;
+      if (['completed', 'incomplete-timestamps', noWordsState,'terminal-unpriced'].includes(receipt?.state)) attempt.recoveredDaily = true;
+      if (receipt?.state==='terminal-unpriced') attempt.unpriced = true;
     }
     if (!['completed', noWordsState].includes(item.status) && !attempt.recoveredDaily) continue;
     assert.ok(attempt.generation && attempt.instanceId, 'Successful job has no dispatch provenance');

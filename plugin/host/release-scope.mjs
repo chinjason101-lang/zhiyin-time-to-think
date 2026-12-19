@@ -16,6 +16,15 @@ export async function limitToReleasedSources(plan, scope, config = {}, root) {
     release = null;
   }
 
+  const enabled = releasedSites(release,scope,config);
+  const items = plan.items.map(item => {
+    if (!['ready', 'pending'].includes(item.status) || enabled.has(item.site)) return item;
+    return { index: item.index, site: item.site, status: 'failed', code: 'source-not-released' };
+  });
+  return { ...plan, items, links: items.filter(x => x.status === 'ready').map(x => x.url) };
+}
+
+export function releasedSites(release, scope, config = {}) {
   let sites;
   const workspaces = release?.workspaces;
   if (workspaces && typeof workspaces === 'object' && Object.hasOwn(workspaces, scope.workspaceId)) {
@@ -31,10 +40,5 @@ export async function limitToReleasedSources(plan, scope, config = {}, root) {
     sites = defaultPublicSites;
   }
 
-  const enabled = new Set(Array.isArray(sites) ? sites : []);
-  const items = plan.items.map(item => {
-    if (!['ready', 'pending'].includes(item.status) || enabled.has(item.site)) return item;
-    return { index: item.index, site: item.site, status: 'failed', code: 'source-not-released' };
-  });
-  return { ...plan, items, links: items.filter(x => x.status === 'ready').map(x => x.url) };
+  return new Set(Array.isArray(sites) ? sites : []);
 }

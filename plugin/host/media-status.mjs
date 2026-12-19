@@ -117,12 +117,17 @@ export function transcriptionProgress(dataRoot,task,scope) {
         AND json_extract(row,'$.owner.workspaceId')=? AND json_extract(row,'$.authorizationVersion')=?`)
         .all(task.id,scope.sessionId,scope.workspaceId,scope.epoch);
     }finally{db.close();}
-    if(!rows.length)return;
-    const done=rows.filter(r=>r.state==='completed');
+    if(!rows.length){
+      if(task.phases.l0.error==='Daily cloud authorization requires reconciliation')
+        return {state:'awaiting-authorization',note:'已有音轨，未发现云端派发记录。请核对当前授权日期和云端准入状态。'};
+      return;
+    }
+    const done=rows.filter(r=>r.state==='completed'||r.state==='terminal-unpriced');
+    const unknown=rows.filter(r=>r.state==='terminal-unpriced' && !JSON.parse(r.row).reconciliation);
     const pendingRows=rows.filter(r=>r.state==='pending');
     const notSentRows=rows.filter(r=>r.state==='not-sent');
-    const settledNanoCny=done.reduce((sum,r)=>{try{return sum+(JSON.parse(r.row).estimateNanoCny??0);}catch{return sum;}},0);
-    const reservedNanoCny=pendingRows.reduce((sum,r)=>{try{return sum+(JSON.parse(r.row).reservedNanoCny??50_000_000);}catch{return sum+50_000_000;}},0);
+    const settledNanoCny=done.reduce((sum,r)=>{try{return sum+(JSON.parse(r.row).reconciliation?.chargedNanoCny??JSON.parse(r.row).estimateNanoCny??0);}catch{return sum;}},0);
+    const reservedNanoCny=unknown.reduce((sum,r)=>sum+JSON.parse(r.row).holdNanoCny,0)+pendingRows.reduce((sum,r)=>{try{return sum+(JSON.parse(r.row).reservedNanoCny??50_000_000);}catch{return sum+50_000_000;}},0);
     const unsettledDetails=pendingRows.map(r=>{
       try{
         const parsed=JSON.parse(r.row);
@@ -136,10 +141,11 @@ export function transcriptionProgress(dataRoot,task,scope) {
     }).filter(Boolean);
     const lastNotSentCode=notSentRows.length?(()=>{try{return JSON.parse(notSentRows.at(-1).row).notSentReason??null;}catch{return null;}})():null;
     return {state:task.phases.l0.status==='running'?'transcribing':pendingRows.length?'settlement-unknown':notSentRows.length?'network-not-sent':'paused',
+      ...(unknown.length&&{unverifiedCharges:unknown.length,chargeNote:'已计入转写进度，费用单独预留待核实。'}),
       providerCompletedWindows:done.length,providerCompletedSamples:done.reduce((n,r)=>n+(r.end-r.start),0),
       settledEstimateNanoCny:settledNanoCny,
       settledUnverifiedWindows:rows.filter(r=>r.state==='incomplete-timestamps').length,
-      reservedWindows:pendingRows.length,reservedNanoCny,
+      reservedWindows:pendingRows.length+unknown.length,reservedNanoCny,
       notSentWindows:notSentRows.length,...(lastNotSentCode&&{lastNotSentCode}),
       ...(unsettledDetails.length&&{unsettledDetails})};
   }catch{return;}

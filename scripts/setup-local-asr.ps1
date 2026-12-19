@@ -148,9 +148,10 @@ if ($SetupVenv) {
     }
     Write-Host "Installing pinned CPU PyTorch & Local ASR Python packages ..." -ForegroundColor Cyan
     & $venvPython -m pip install --upgrade pip
+    if ($LASTEXITCODE -ne 0) { throw "Cannot update pip in the Local ASR environment." }
     & $venvPython -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0 torchaudio==2.10.0
     if ($LASTEXITCODE -ne 0) { throw 'Failed to install CPU torch/torchaudio' }
-    & $venvPython -m pip install numpy kaldiio kaldi-native-fbank sentencepiece soundfile textgrid transformers cn2an gguf huggingface_hub
+    & $venvPython -m pip install numpy kaldiio kaldi-native-fbank sentencepiece soundfile textgrid transformers cn2an gguf==0.18.0 huggingface_hub
     if ($LASTEXITCODE -ne 0) { throw 'Failed to install Local ASR helper packages' }
     Write-Host "Python venv ready at $venvDir" -ForegroundColor Green
 }
@@ -162,13 +163,20 @@ if ($FetchModels) {
     if (-not $gitExe) { throw 'git.exe is required for -FetchModels (winget install Git.Git)' }
     $null = New-Item -ItemType Directory -Force -Path $sourceDir, $modelsDir
 
-    if (-not (Test-Path -LiteralPath (Join-Path $fireredSourceDir 'fireredasr2s') -PathType Container)) {
-        Write-Host 'Cloning FireRedASR2S (pinned commit 4e7d9aaf4482a47cec1724807026b9b151926eb5)...' -ForegroundColor Cyan
-        & $gitExe clone https://github.com/FireRedTeam/FireRedASR2S.git $fireredSourceDir
+    $revision = '4e7d9aaf4482a47cec1724807026b9b151926eb5'
+    if (-not (Test-Path -LiteralPath $fireredSourceDir)) {
+        & $gitExe clone --no-checkout https://github.com/FireRedTeam/FireRedASR2S.git $fireredSourceDir
         if ($LASTEXITCODE -ne 0) { throw 'git clone FireRedASR2S failed' }
-        & $gitExe -C $fireredSourceDir checkout 4e7d9aaf4482a47cec1724807026b9b151926eb5
-        if ($LASTEXITCODE -ne 0) { throw 'git checkout pinned FireRedASR2S commit failed' }
     }
+    if (-not (Test-Path -LiteralPath (Join-Path $fireredSourceDir '.git') -PathType Container)) {
+        throw "Expected a FireRedASR2S Git checkout. Preserve existing files and check $fireredSourceDir."
+    }
+    & $gitExe -C $fireredSourceDir checkout --no-overwrite-ignore --detach $revision
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot select the pinned FireRedASR2S source. Preserve existing changes.' }
+    $head = & $gitExe -C $fireredSourceDir rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $head -cne $revision) { throw 'FireRedASR2S source revision mismatch.' }
+    $changed = @(& $gitExe -C $fireredSourceDir status --porcelain --untracked-files=all -- fireredasr2s)
+    if ($LASTEXITCODE -ne 0 -or $changed.Count) { throw 'FireRedASR2S source has local changes. Check the working copy before continuing.' }
 
     $pyForHf = if (Test-Path -LiteralPath $venvPython -PathType Leaf) {
         Assert-ZhiyinPython312x64 -PythonPath $venvPython -Source 'existing Local ASR venv'
@@ -372,28 +380,40 @@ foreach ($prop in $verifySpec.nativeFiles.PSObject.Properties) {
     $checks["native/$($prop.Name)"] = $ok
     if (-not $ok) { $allOk = $false }
 }
-$ggufOk = (Test-Path -LiteralPath $ggufPath -PathType Leaf) -and ((Get-Item -LiteralPath $ggufPath).Length -eq $verifySpec.gguf.size)
-$checks['models/firered-aed-fp32.gguf'] = $ggufOk
-if (-not $ggufOk) { $allOk = $false }
-
-$vadOk = (Test-Path -LiteralPath (Join-Path $vadDir 'model.pth.tar') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $vadDir 'cmvn.ark') -PathType Leaf)
-$checks['models/FireRedVAD'] = $vadOk
-if (-not $vadOk) { $allOk = $false }
-
-$tokOk = (Test-Path -LiteralPath (Join-Path $aedDir 'dict.txt') -PathType Leaf) -and
-         (Test-Path -LiteralPath (Join-Path $aedDir 'train_bpe1000.model') -PathType Leaf)
-$checks['models/FireRedASR2-AED-tokenizer'] = $tokOk
-if (-not $tokOk) { $allOk = $false }
-
-$srcOk = Test-Path -LiteralPath (Join-Path $fireredSourceDir 'fireredasr2s') -PathType Container
-$checks['source/FireRedASR2S'] = $srcOk
-if (-not $srcOk) { $allOk = $false }
-
+# Verify the content of the installed model, including a same-size replacement.
+function Test-ZhiyinModelFile($Path, $Length, $Digest) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    if ((Get-Item -LiteralPath $Path).Length -ne $Length) { return $false }
+    return ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ieq $Digest)
+}
+$checks['models/firered-aed-fp32.gguf'] = Test-ZhiyinModelFile $ggufPath $verifySpec.gguf.size $verifySpec.gguf.sha256
+foreach ($kind in @('aed','vad')) {
+    $dir = if ($kind -eq 'aed') { $aedDir } else { $vadDir }
+    foreach ($prop in $verifySpec.$kind.files.PSObject.Properties) {
+        $checks["models/$kind/$($prop.Name)"] = Test-ZhiyinModelFile (Join-Path $dir $prop.Name) $prop.Value.bytes $prop.Value.sha256
+    }
+}
+$checks['source/FireRedASR2S'] = (Test-Path -LiteralPath (Join-Path $fireredSourceDir 'fireredasr2s\fireredasr2\asr.py') -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $fireredSourceDir 'fireredasr2s\fireredvad') -PathType Container)
 $venvOk = (Test-Path -LiteralPath $venvPython -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $venvDir 'Lib\site-packages') -PathType Container)
 $checks['venv/site-packages'] = $venvOk
-if (-not $venvOk) { $allOk = $false }
+if ($venvOk -and ($All -or $VerifyOnly -or $WriteConfig)) {
+    $probe = @'
+import sys
+if sys.version_info[:2] != (3,12) or sys.maxsize < 2**32:
+    raise RuntimeError("Windows x64 Python 3.12 required")
+import torch, torchaudio, sentencepiece, soundfile, kaldiio, kaldi_native_fbank
+if (torch.__version__,torchaudio.__version__) != ("2.10.0+cpu","2.10.0+cpu"):
+    raise RuntimeError("Reinstall the pinned CPU packages with -SetupVenv")
+'@
+    try {
+        $probe | & $venvPython -I -B -X utf8 -
+        $checks['venv/cpu-packages'] = ($LASTEXITCODE -eq 0)
+    } catch { $checks['venv/cpu-packages'] = $false }
+}
+$allOk = $allOk -and ($checks.Values -notcontains $false)
 
-if ($WriteConfig) {
+if ($WriteConfig -and $allOk) {
     $null = New-Item -ItemType Directory -Force -Path $dataRoot
     $cfgPath = Join-Path $dataRoot 'config.json'
     $cfg = if (Test-Path -LiteralPath $cfgPath -PathType Leaf) { Read-ZhiyinJsonUtf8 $cfgPath } else { [pscustomobject]@{} }
@@ -405,9 +425,12 @@ if ($WriteConfig) {
     }
     if ($null -ne $cfg.PSObject.Properties['localAsr']) { $cfg.localAsr = $localObj }
     else { $cfg | Add-Member -NotePropertyName localAsr -NotePropertyValue $localObj }
-    Write-ZhiyinTextUtf8 $cfgPath (($cfg | ConvertTo-Json -Depth 8) + "`n")
+    Write-ZhiyinTextUtf8 $cfgPath (($cfg | ConvertTo-Json -Depth 64) + "`n")
     Write-Host "Updated $cfgPath" -ForegroundColor Green
 }
 
 Write-Output ([ordered]@{ dshHome = $DshHome; localAsrRoot = $localAsrRoot; ready = $allOk; checks = $checks } | ConvertTo-Json -Depth 4)
-if ($VerifyOnly -and -not $allOk) { exit 1 }
+if (($VerifyOnly -or $WriteConfig) -and -not $allOk) {
+    Write-Warning 'Local ASR is incomplete. Repair the failed checks above. Configuration has not been changed.'
+    exit 1
+}

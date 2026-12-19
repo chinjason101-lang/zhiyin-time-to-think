@@ -293,7 +293,12 @@ function transcriptCollector(samples, probeSentences) {
     else reasons.set(reason, { reason, count: 1, sentenceId,
       ...Object.fromEntries(Object.entries(fields).filter(([, value]) => Number.isSafeInteger(value) || typeof value === 'boolean')) });
   }
-  let id, text, usage, terminalUsage, terminalUsagePresent = false, firstInvalidUsage, terminalUsageShape;
+  let id, text, terminalUsage, terminalUsagePresent = false, firstInvalidUsage, terminalUsageShape;
+  // Our estimate uses input/output tokens. Duration is a timing observation, not a
+  // spending counter. Never infer a charge from peaks or stitch frames.
+  let lastComplete, firstConflict, durationPeak = 0;
+  const peaks = { input_tokens:0, output_tokens:0, total_tokens:0 };
+  const usageTrace = [];
   let invalidUsageFrames = 0, cumulativeValid = false, invalidSentence = false, updatedFinals = 0, frameCount = 0;
   const makeReplay = () => ({ text, cumulativeValid, finalSentences: [...finished.values()],
     pendingIds: [...pending], invalidSentence, updatedFinals });
@@ -331,9 +336,24 @@ function transcriptCollector(samples, probeSentences) {
       invalidUsageFrames++;
       firstInvalidUsage ??= { frame: frameCount, fields: terminalUsageShape };
     }
-    if (terminalUsage && (!usage || ['duration', 'input_tokens', 'output_tokens'].every(key => terminalUsage[key] >= usage[key]))) {
-      usage = terminalUsage;
+    if (!terminalUsagePresent) return;
+    const u = event.usage;
+    const given = usageKeys.filter(key => u?.[key] !== undefined);
+    const valid = u && typeof u === 'object' && !Array.isArray(u) &&
+      given.every(key => count(u[key])) &&
+      count((u.input_tokens ?? 0) * 800 + (u.output_tokens ?? 0) * 2700) &&
+      (u.total_tokens === undefined ||
+        (u.input_tokens === undefined || u.output_tokens === undefined
+          ? u.total_tokens >= (u.input_tokens ?? u.output_tokens ?? 0)
+          : u.input_tokens + u.output_tokens === u.total_tokens));
+    if (!valid) firstConflict ??= frameCount;
+    else {
+      for (const key of Object.keys(peaks)) if (u[key] !== undefined) peaks[key] = Math.max(peaks[key], u[key]);
+      if (u.duration !== undefined) durationPeak = Math.max(durationPeak, u.duration);
     }
+    if (usageTrace.length < 256) usageTrace.push({ frame:frameCount,
+      ...(valid ? Object.fromEntries(given.map(key => [key,u[key]])) : { invalid:true }) });
+    if (terminalUsage) lastComplete = terminalUsage;
   }
   function finish(parseError) {
     try {
@@ -341,19 +361,29 @@ function transcriptCollector(samples, probeSentences) {
       if (!id) throw new ResponseIssue('no-request-id');
       if (!terminalUsagePresent) throw new ResponseIssue('no-final-usage');
       if (!terminalUsage) throw new ResponseIssue('invalid-terminal-usage');
-      if (usage !== terminalUsage) throw new ResponseIssue('nonmonotone-usage');
+      if (firstConflict) throw new ResponseIssue('inconsistent-intermediate-usage');
+      if ((samples > 0 && !terminalUsage.input_tokens) || (text?.trim() && !terminalUsage.output_tokens))
+        throw new ResponseIssue('contradictory-terminal-usage');
+      // A small correction to a coherent final vector is useful for budgeting.
+      if (Object.keys(peaks).some(key => peaks[key]-terminalUsage[key] > Math.max(4, peaks[key]*0.02)))
+        throw new ResponseIssue('nonmonotone-token-usage');
     } catch (error) {
       if (!(error instanceof ResponseIssue)) throw error;
-      throw new UnsettledResponse({ code: error.code, frameCount, requestId: id, observedUsage: usage, invalidUsageFrames,
+      throw new UnsettledResponse({ code: error.code, frameCount, requestId: id, lastComplete,
+        terminalUsage:parseError ? undefined : terminalUsage, peaks, durationPeak, firstConflict,
+        usageTrace, traceLimitReached:usageTrace.length === 256, invalidUsageFrames,
         firstInvalidUsage, terminalUsageShape,
         finalSentences: finished.size, pendingSentences: pending.size }, makeReplay());
     }
+    const usage = terminalUsage;
+    const corrected = Object.keys(peaks).some(key=>usage[key]<peaks[key]);
     const replay = makeReplay();
     const assessment = assessTranscript(replay, samples, { probeSentences });
     const specialReasons = [...reasons.values()];
     assessment.validation.reasons.unshift(...specialReasons);
     return { requestId: id, usage, estimateNanoCny: usage.input_tokens * 800 + usage.output_tokens * 2700,
-      ...assessment, ...(invalidUsageFrames && { usageDiagnostics: { invalidUsageFrames, firstInvalidUsage } }), replay };
+      ...assessment, ...((corrected || invalidUsageFrames || durationPeak > usage.duration) && {
+        usageDiagnostics: { ...(corrected && { peaks, basis:"final-usage-estimate" }), invalidUsageFrames, firstInvalidUsage, frameCount, durationPeak } }), replay };
   }
   return { consume, finish };
 }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: SUL-1.0
 
 import assert from 'node:assert/strict';
+import { verifyRenewedBinding } from './renewal.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { access, readFile } from 'node:fs/promises';
@@ -14,6 +15,8 @@ import { canonicalSamples,envelope,hash,model,officialHost,region,transcriptRece
   IncompleteTransport,UnsettledResponse,isCompleteRejectionStatus,isConfirmedPreConnectFailure } from './dashscope.mjs';
 import { windowSamplesFor } from './limits.mjs';
 import { hasNoWordsDiagnostic, noWordsState } from './rejection.mjs';
+import { assessTranscript } from "./dashscope.mjs";
+import { priceIssues, unpriced, unpricedReceipt, buildHold, protectedAttempts, overlapsHold } from './unpriced.mjs';
 
 const keyLengths = Object.freeze({ min: 16, max: 256 });
 const lineFeed = 0x0a;
@@ -147,6 +150,7 @@ export async function createCloudWorkerRuntime({ cloud, data }, {
   }
   function ready(used = usage()) {
     const ceiling = activeCeiling();
+    if (existsSync(join(data,'admission-blocked.json'))) return false;
     return ceiling !== undefined && !pending() && !unsettledOtherWindow() &&
       used.estimate + reserveNanoCny <= ceiling;
   }
@@ -159,10 +163,11 @@ export async function createCloudWorkerRuntime({ cloud, data }, {
       cloudGrant.ranges.every(({from,to}) => Number.isSafeInteger(from) && Number.isSafeInteger(to) && to > from &&
         ranges.some(range => range.from <= from && to <= range.to)),
     'Cloud grant is missing or differs from current task binding');
-    assert.equal(cloudGrant.windowId, id, 'Daily Cloud grant belongs to another Beijing day');
+    if (cloud.renewalSha256 !== undefined) verifyRenewedBinding(data,binding,id,cloud.renewalSha256);
+    else assert.equal(cloudGrant.windowId, id, 'Daily Cloud grant belongs to another Beijing day');
     return cloudGrant;
   }
-  function reserve(row) {
+  function reserve(row,binding) {
     db.exec('BEGIN IMMEDIATE');
     try {
       const used = usage();
@@ -173,6 +178,8 @@ export async function createCloudWorkerRuntime({ cloud, data }, {
         AND json_extract(row, '$.sourceKey') = ? AND json_extract(row, '$.from') < ? AND json_extract(row, '$.to') > ? LIMIT 1`)
         .get(row.owner.taskId, row.authorizationVersion, row.sourceKey, row.to, row.from);
       assert.ok(!overlap, 'A prior Cloud attempt already covers this audio');
+      if (mode==='daily' && protectedAttempts(db,data,a=>(a.owner.taskId===row.owner.taskId || binding.cloudGrant.redo!==true) && overlapsHold(a,binding,row)).length)
+        throw Object.assign(Error('Previously dispatched audio is protected'),{code:'cloud-overlap-protected'});
       // An unresolved or settled same-piece record prevents issuing it twice.
       const scope = hash(JSON.stringify([row.owner, row.authorizationVersion, row.sourceKey, row.from, row.to]));
       const existingNotSent = db.prepare("SELECT quota,state,row FROM attempts WHERE scope=? AND state='not-sent'").get(scope);
@@ -211,10 +218,12 @@ export async function createCloudWorkerRuntime({ cloud, data }, {
         const encodedSha256 = binding.representation.digest;
         const marker = { backend: 'DashScope', region, model, mode: rehearsal ? 'rehearsal' : 'live', protocol: 'sse', jobId, from, to,
           billingScope: mode, quotaId: id,
+          ...(mode==='daily' && cloud.renewalSha256 && {renewalSha256:cloud.renewalSha256}),
           wavSha256, encodedSha256, pcmSha256: hash(wav.subarray(44)) };
         let send, scope;
         const pendingAttempt = { jobId, owner, from, to, wavSha256, sourceKey: binding.sourceKey,
           authorizationVersion: binding.authorizationVersion, reservedNanoCny: reserveNanoCny, quotaId: id,
+          ...(marker.renewalSha256 && {renewalSha256:marker.renewalSha256}),
           ...(mode === 'validation' && { validationSample: binding.cloudGrant.sample }) };
         try {
           await preflight();
@@ -223,9 +232,10 @@ export async function createCloudWorkerRuntime({ cloud, data }, {
           const credential = await credentialReader(credentialPowerShell, credentialDirectory);
           send = transportFactory({ workspace, credential });
           signal.throwIfAborted();
-          scope = reserve(pendingAttempt);
+          scope = reserve(pendingAttempt,binding);
         } catch (error) {
-          await writeJson(join(directory, 'result.json'), { status: 'failed', preflight: true });
+          await writeJson(join(directory, 'result.json'), { status: 'failed', preflight: true,
+            ...(error.code==='cloud-overlap-protected' && {code:error.code}) });
           throw error;
         }
         if (mode === 'daily') {
@@ -234,6 +244,7 @@ export async function createCloudWorkerRuntime({ cloud, data }, {
             journal('cloud-asr-intent', { jobId, from, to, wavSha256, protocol: 'sse', billingScope: mode, quotaId: id });
             signal.throwIfAborted();
             const ceiling = activeCeiling();
+            if(marker.renewalSha256) verifyRenewedBinding(data,binding,id,marker.renewalSha256);
             assert.ok(ceiling !== undefined && usage().estimate <= ceiling, 'Daily Cloud reservation expired or the owner lowered the limit');
           } catch (error) {
             db.prepare('UPDATE attempts SET state=?,row=? WHERE scope=?').run('not-sent',
@@ -249,8 +260,28 @@ export async function createCloudWorkerRuntime({ cloud, data }, {
           const upstream = await send(envelope(wav), true, signal, { samples });
           await writeJson(join(directory, 'cloud-transport-sse.json'), upstream.receipt);
           let final;
-          if (upstream.receipt.status === 200) final = { ...upstream.receipt,
-            ...(upstream.finalTranscript ? upstream.finalTranscript() : transcriptReceipt(upstream.bytes, upstream.receipt.type, samples)) };
+          if (upstream.receipt.status === 200) {
+            try {
+              final = { ...upstream.receipt, ...(upstream.finalTranscript ? upstream.finalTranscript()
+                : transcriptReceipt(upstream.bytes, upstream.receipt.type, samples)) };
+            } catch(error) {
+              // The HTTP body is complete. Only accounting issues can take this branch.
+              if(mode!=='daily' || !(error instanceof UnsettledResponse) ||
+                !priceIssues.has(error.diagnostics.code)) throw error;
+              const saved={...marker,state:'settlement-unknown',diagnostics:error.diagnostics,replay:error.replay};
+              const evidence=join(directory,'cloud-unsettled.json'),receipt=join(directory,'cloud-receipt.json');
+              await writeJson(evidence,saved);
+              const terminal=unpricedReceipt(marker,upstream.receipt,await readFile(evidence));
+              await writeJson(receipt,terminal);
+              const held=buildHold(pendingAttempt,terminal,binding,await readFile(receipt),error.diagnostics.peaks);
+              const change=db.prepare("UPDATE attempts SET state=?,row=? WHERE scope=? AND state='pending' AND row=?")
+                .run(unpriced,JSON.stringify(held),scope,JSON.stringify(pendingAttempt));
+              assert.equal(change.changes,1);
+              journal('cloud-asr-terminal-unpriced',{jobId,requestId:terminal.requestId,holdNanoCny:held.holdNanoCny});
+              const {sentences}=assessTranscript(error.replay,samples);
+              return await publish('completed',sentences);
+            }
+          }
           else if (isCompleteRejectionStatus(upstream.receipt.status)) {
             const rejectionDiagnostic = upstream.rejection?.diagnostic;
             if (upstream.rejection?.ambiguousUsage) {
@@ -272,11 +303,14 @@ export async function createCloudWorkerRuntime({ cloud, data }, {
             await writeJson(join(directory, 'result.json'), { status: 'failed' });
             throw Error('Cloud receipt has no publishable transcript');
           }
-          await writeJson(join(directory, 'model.json'), { backend: 'DashScope', model, region });
-          const response = { model, duration: samples / 16000,
-            ...(state === noWordsState ? { content_status: noWordsState } : { text: final.sentences.map(sentence => sentence.text).join('\n') }) };
-          await writeJson(join(directory, 'result.json'), { status: state, response });
-          return response;
+          return await publish(state,final.sentences);
+          async function publish(contentState,sentences) {
+            await writeJson(join(directory,'model.json'),{backend:'DashScope',model,region});
+            const response={model,duration:samples/16000,...(contentState===noWordsState
+              ? {content_status:noWordsState} : {text:sentences.map(s=>s.text).join('\n')})};
+            await writeJson(join(directory,'result.json'),{status:contentState,response});
+            return response;
+          }
         } catch (error) {
           if (pending()) {
             if (mode === 'daily' && isConfirmedPreConnectFailure(error)) {

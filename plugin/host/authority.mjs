@@ -43,8 +43,8 @@ export function createAuthority(ctx, bindings = approvedSpaces, { home, pluginRo
   });
   const userHome = process.env.USERPROFILE;
 
-  function membership(id) {
-    if (!isNativeSessionId(id) || ctx.workspaceRegistry.archivedSessionIds.includes(id)) return;
+  function membership(id, historical=false) {
+    if (!isNativeSessionId(id) || (!historical && ctx.workspaceRegistry.archivedSessionIds.includes(id))) return;
     const entries = ctx.workspaceRegistry.list();
     const found = entries.filter(row => row.sessionIds.includes(id));
     if (found.length !== 1) return;
@@ -68,12 +68,12 @@ export function createAuthority(ctx, bindings = approvedSpaces, { home, pluginRo
       space.createdAt, String(info.dev), String(info.ino), String(info.birthtimeNs)]));
     return { space, policy: { kind: 'ordinary', preset: 'standard' }, canonicalPath: located.actual, approvalId, nativeOrdinary: true };
   }
-  function identify(session) {
+  function identify(session,historical=false) {
     const header = session?.header;
     if (!header || (header.delegationDepth ?? 0) !== 0 || header.origin === 'subagent' || header.parentSession) return;
     // AA identifiers have a wider native grammar; require the actual live registry object and matching header.
     if (isAgentsAnywhereSessionId(session.id) && (ctx.sessions.get(session.id) !== session || header.id !== session.id || header.origin != null)) return;
-    const current = membership(session.id);
+    const current = membership(session.id,historical);
     if (!current) return;
     const { space, policy } = current;
     const preset = ctx.get('agentPresets').presetForSession(session);
@@ -87,5 +87,5 @@ export function createAuthority(ctx, bindings = approvedSpaces, { home, pluginRo
       ...(current.nativeOrdinary && { nativeOrdinary: true }),
     };
   }
-  return { membership, identify };
+  return {membership:id=>membership(id), identify:s=>identify(s), priorMembership:id=>membership(id,true), priorIdentity:s=>identify(s,true)};
 }

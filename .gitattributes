@@ -1,0 +1,6 @@
+# The derived audio manifest records LF-encoded source files.
+plugin/audio/** text eol=lf
+**/licenses/CrispASR-*.txt text eol=crlf
+**/licenses/LLVM-MinGW-LICENSE.txt text eol=lf
+plugin/audio/**/*.dll -text
+plugin/audio/**/*.exe -text

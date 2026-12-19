@@ -1,6 +1,8 @@
 // Copyright (c) 2026 chinjason101-lang
 // SPDX-License-Identifier: SUL-1.0
 
+import { unpriced, verifyHold, chargeForHold } from '../audio/cloud/unpriced.mjs';
+import { model, region, hash } from '../audio/cloud/dashscope.mjs';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, constants, existsSync, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -11,7 +13,7 @@ import { noWordsState } from '../audio/cloud/rejection.mjs';
 
 const jobIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const validDispositions = new Set(['unbilled', 'billed-external', 'abandoned']);
-const settledReceiptStates = new Set(['completed', 'incomplete-timestamps', noWordsState]);
+const settledReceiptStates = new Set(['completed', 'incomplete-timestamps', noWordsState, unpriced]);
 const nanoPerYuan = 1_000_000_000;
 
 function readJsonStrict(path) {
@@ -411,10 +413,10 @@ function summarizeTaskAssets(dataRoot, gatewayDir) {
         const tid = parsed.owner?.taskId;
         if (!tid) continue;
         const cur = completedByTask.get(tid) ?? { completed: 0, completedSamples: 0, settledNanoCny: 0, pending: 0, notSent: 0 };
-        if (state === 'completed') {
+        if (state === 'completed' || state === unpriced) {
           cur.completed++;
           cur.completedSamples += Math.max(0, (parsed.to ?? 0) - (parsed.from ?? 0));
-          cur.settledNanoCny += parsed.estimateNanoCny ?? 0;
+          cur.settledNanoCny += parsed.reconciliation?.chargedNanoCny ?? parsed.estimateNanoCny ?? 0;
         } else if (state === 'pending') {
           cur.pending++;
         } else if (state === 'not-sent') {
@@ -480,6 +482,7 @@ export function inspectRecoveryState(dataRoot) {
     fence,
     journalCorrupted,
     needsReconciliation,
+    completedCharges: completedCharges(gatewayDir),
     pendingAttempts,
     unconfirmedJobs,
     incompleteReconciliations,
@@ -488,7 +491,65 @@ export function inspectRecoveryState(dataRoot) {
   };
 }
 
-export function reconcileUnsettledJob(dataRoot, { jobId, disposition, note = '', confirm = false, _onCheckpoint } = {}) {
+// This branch only records an operator's bill check. Completed content,
+// dispatch identity, held amount and all original receipts remain intact.
+function reviewCompletedCharge(gatewayDir, jobId, disposition, amountCny, note) {
+  const path = join(gatewayDir, 'bailian-daily.sqlite');
+  if (!existsSync(path)) return;
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const rows = db.prepare('SELECT * FROM attempts WHERE state=? AND json_extract(row, ?) = ?')
+      .all(unpriced, '$.jobId', jobId);
+    if (!rows.length) return;
+    if (rows.length !== 1) throw Error('Ambiguous completed job');
+    const [row] = rows;
+    const held = verifyHold(gatewayDir, row);
+    const amount = disposition === 'unbilled' && amountCny == null ? '0' : String(amountCny ?? '');
+    if (!/^(?:0|[1-9]\d{0,6})(?:\.\d{1,9})?$/.test(amount) || disposition === 'abandoned')
+      throw Error('A completed transcript needs a verified bill amount in CNY, or leave its reservation intact.');
+    const [whole, fraction = ''] = amount.split('.');
+    const chargedNanoCny = Number(whole) * nanoPerYuan + Number(fraction.padEnd(9, '0'));
+    if (!Number.isSafeInteger(chargedNanoCny) || (chargedNanoCny === 0) !== (disposition === 'unbilled'))
+      throw Error('Charge does not match the bill disposition');
+    const existing = held.reconciliation;
+    if (existing && existing.chargedNanoCny !== chargedNanoCny) throw Error('Conflicting prior bill verification');
+    if (!existing) {
+      const reconciliation = { jobId, requestId: held.requestId, chargedNanoCny, model, region,
+        disposition, basis: 'operator-verified', note, reviewedAt: new Date().toISOString() };
+      reconciliation.evidenceSha256 = hash(JSON.stringify([held.receiptSha256, reconciliation]));
+      const next = { ...held, reconciliation };
+      chargeForHold(next);
+      const change = db.prepare('UPDATE attempts SET row=? WHERE scope=? AND state=? AND row=?')
+        .run(JSON.stringify(next), row.scope, unpriced, row.row);
+      if (change.changes !== 1) throw Error('Charge changed while recording the review');
+    }
+    db.exec('COMMIT');
+    return { ok: true, jobId, taskId: held.owner.taskId, disposition, contentPreserved: true,
+      accountedNanoCny: chargedNanoCny, accountedYuan: formatYuan(chargedNanoCny),
+      ledgerAction: existing ? 'already-verified' : 'operator-verified',
+      resultAction: 'unchanged', journalAction: 'unchanged',
+      nextStep: 'Only the budget was updated. The transcript is preserved. No redispatch is needed.' };
+  } finally {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    db.close();
+  }
+}
+
+function completedCharges(gatewayDir) {
+  const path = join(gatewayDir, 'bailian-daily.sqlite');
+  if (!existsSync(path)) return [];
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return db.prepare('SELECT row FROM attempts WHERE state=?').all(unpriced).map(({row}) => {
+      const a = JSON.parse(row);
+      return { jobId: a.jobId, requestId: a.requestId, day: a.quotaId, taskId: a.owner?.taskId,
+        reservedNanoCny: a.holdNanoCny, reviewed: !!a.reconciliation, accountedNanoCny: chargeForHold(a) };
+    });
+  } finally { db.close(); }
+}
+
+export function reconcileUnsettledJob(dataRoot, { jobId, disposition, amountCny, note = '', confirm = false, _onCheckpoint } = {}) {
   if (typeof dataRoot !== 'string' || !isAbsolute(dataRoot)) {
     throw Object.assign(Error('dataRoot must be an absolute path'), { code: 'invalid-data-root' });
   }
@@ -517,6 +578,9 @@ export function reconcileUnsettledJob(dataRoot, { jobId, disposition, note = '',
       throw Object.assign(Error('Job request evidence not found; refusing to reconcile without evidence.'), { code: 'job-evidence-missing' });
     }
     const events = readJournal(gatewayDir, { strict: true });
+    const bill = reviewCompletedCharge(gatewayDir,jobId,disposition,amountCny,cleanNote);
+    if (bill) return bill;
+    if (amountCny !== undefined) throw Error('Verified amounts apply only to completed unpriced transcripts');
     if (events.some(e => e.jobId === jobId && e.event === 'backend-settled' && e.ok === true)) {
       throw Object.assign(Error('Refusing to reconcile a job that already settled successfully.'), { code: 'job-already-succeeded' });
     }
@@ -729,8 +793,9 @@ if (isMain) {
       const out = reconcileUnsettledJob(dataRoot, {
         jobId: flag('--job'),
         disposition: flag('--disposition'),
+        amountCny: flag('--amount-cny'),
         note: flag('--note') ?? '',
-        confirm: has('--confirm'),
+        confirm: args.at(-1) === '--confirm' && !['--note','--amount-cny'].includes(args.at(-2)),
       });
       console.log(JSON.stringify(out, null, 2));
     } else {

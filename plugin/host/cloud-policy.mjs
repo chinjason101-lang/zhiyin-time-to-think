@@ -1,6 +1,7 @@
 // Copyright (c) 2026 chinjason101-lang
 // SPDX-License-Identifier: SUL-1.0
 
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { dailyBeijingWindow, dailyIntentAllowed, dailySourceAllowed, readDailyPolicy, releasedScopePath, dailyAdmissionState } from './daily-policy.mjs';
@@ -44,10 +45,12 @@ export function allowedGrant(cloud, intent, sources, _session, config) {
 }
 
 export async function describeAsrCapability({ settings, settingsRoot, config, dataRoot, localAsr, pwshAvailable } = {}) {
-  const localReady = localAsr ? localAsr.ready === true : false;
+  const localBlocked = !!dataRoot && existsSync(join(dataRoot,'local-gateway','admission-blocked.json'));
+  const localReady = !localBlocked && localAsr?.ready === true;
   const base = {
     targetDefault: 'Cloud',
     localSupported: localReady,
+    ...(localBlocked && {localNote:'上次本地识别未正常退出，请先关闭宿主并检查本地诊断。'}),
     ...(localAsr && { localAsr: { ready: localReady, mode: localAsr.mode, missing: localAsr.missing } }),
     ...(pwshAvailable !== undefined && { pwshAvailable }),
     explicitLocalAutomaticCloud: false,
@@ -58,7 +61,13 @@ export async function describeAsrCapability({ settings, settingsRoot, config, da
   if (config.cloudReleased !== true) return { ...base, cloudReleased: false, cloudDaily: 'not-enabled' };
   try {
     const cloud = await cloudConfig(settings, settingsRoot, config, { mode: 'daily', dataRoot });
-    return { ...base, cloudReleased: true, cloudDaily: cloud ? dailyAdmissionState(dataRoot, cloud) : 'not-ready' };
+    const cloudDaily=cloud ? dailyAdmissionState(dataRoot, cloud) : 'not-ready';
+    const cloudNote=({ready:'云端可按任务授权和预算申请。',
+      'amount-limit':'当日估算预算不足，不能继续云端派发。',
+      expired:'授权已过期，需本人按当前北京日期重新授权。',
+      pending:'云端仍有未确认请求或账本异常，需人工核查。',
+      'not-ready':'云端暂不可用，请核对配置和授权。'})[cloudDaily];
+    return { ...base, cloudReleased:true, cloudDaily, cloudNote };
   } catch {
     return { ...base, cloudReleased: true, cloudDaily: 'unverified' };
   }

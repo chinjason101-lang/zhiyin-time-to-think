@@ -155,7 +155,8 @@ def setup():
     for name, expected in hashes.items():
         if hashlib.sha256((fixed.MODEL / name).read_bytes()).hexdigest() != expected:
             raise RuntimeError(f"Official tokenizer identity differs: {name}")
-    tokenizer = ChineseCharEnglishSpmTokenizer(str(fixed.MODEL / "dict.txt"), str(fixed.MODEL / "train_bpe1000.model"))
+    with stage2.tokenizer_from_bytes():
+        tokenizer = ChineseCharEnglishSpmTokenizer(str(fixed.MODEL / "dict.txt"), str(fixed.MODEL / "train_bpe1000.model"))
     Native._get_and_fix_timestamp = FireRedAsr2._get_and_fix_timestamp
     return vad, tokenizer, CTC.ctc_alignment_to_timestamp
 

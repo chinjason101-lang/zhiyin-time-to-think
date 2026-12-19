@@ -163,6 +163,9 @@ export function createQueue(domain, schemas, {maxAttempts=2}={}) {
           if (selection && original.id!==selection.taskId) continue;
           if (original.delivery.state!=='pending' || original.phases.result.status==='ready') continue;
           for (const stage of stages) {
+            // A continuation may reuse the original ASR job while its report
+            // is delivered as a separate request in the invoking conversation.
+            if(stage==='result' && selection?.audioOnly)return {batchId:batch.id,taskId:original.id,status:'audio-ready'};
             signal?.throwIfAborted();
             const task=status(batch.id,original.id);
             const phase=task.phases[stage];
@@ -249,6 +252,14 @@ export function createQueue(domain, schemas, {maxAttempts=2}={}) {
       return {...task,phases:{...task.phases,l0:{status:'pending',attempts:Math.min(l0.attempts,maxAttempts-1)}}};
     });
   }
+  async function pauseContinuation(batchId,taskId,owner,reason) {
+    read(batchId,owner);
+    await update(batchId,taskId,task=>{
+      const l0=task.phases.l0;
+      if(l0.status!=='pending')return task;
+      return {...task,phases:{...task.phases,l0:{...l0,status:'failed',error:reason}}};
+    });
+  }
   async function reopenSettledResult(batchId,taskId,owner) {
     const original=read(batchId,owner).tasks.find(task=>task.id===taskId);
     if(!original||original.delivery.state!=='pending'||original.phases.l0.status!=='ready')throw Error('No pending L2');
@@ -269,5 +280,5 @@ export function createQueue(domain, schemas, {maxAttempts=2}={}) {
       return {...task,phases:{...task.phases,media:{status:'pending',attempts:Math.min(task.phases.media.attempts,maxAttempts-1)}}};
     });
   }
-  return {submit,read,recover,runNext,deliver,sharedAsset,cancel,reopenSettledAudio,reopenSettledResult,reopenUnstartedSource};
+  return {submit,read,recover,runNext,deliver,sharedAsset,cancel,reopenSettledAudio,reopenSettledResult,reopenUnstartedSource,pauseContinuation};
 }

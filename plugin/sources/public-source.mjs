@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib';
 import { pickVideoFormat } from '../upstream/pick-video-format.js';
 import { biliShareHosts } from './video-request.mjs';
 import { execFile, spawn } from 'node:child_process';
@@ -62,6 +63,7 @@ export function explainMetadataTransport(code, trace) {
   if (trace.denied) return 'site-metadata-connect-denied';
   if (trace.failure?.code === 'network-private-address') return 'site-metadata-dns-policy-denied';
   if (trace.failure?.code === 'network-tls-unverified') return 'site-metadata-tls-unverified';
+  if (trace.failure?.code === 'network-proxy-unreachable') return 'site-metadata-proxy-unavailable';
   if (trace.failure?.stage === 'metadata-dns-failed') return 'site-metadata-dns-unavailable';
   if (trace.failure?.stage === 'metadata-upstream-failed') return 'site-metadata-proxy-unavailable';
   return code;
@@ -69,7 +71,8 @@ export function explainMetadataTransport(code, trace) {
 export function transientMetadataConnection(code, trace) {
   return trace.connected===0 && !trace.denied &&
     ['site-metadata-dns-unavailable','site-metadata-proxy-unavailable'].includes(code) &&
-    (['network-connection-reset','network-connect-timeout','network-proxy-unreachable'].includes(trace.failure?.code) ||
+    (['network-connection-reset','network-connect-timeout','network-proxy-unreachable',
+      'network-dns-temporary','network-dns-timeout'].includes(trace.failure?.code) ||
       trace.failure?.code==='network-proxy-connect-refused'&&[502,503,504].includes(trace.failure.proxyStatus));
 }
 
@@ -186,6 +189,100 @@ function mediaUrl(raw, source) {
   return url;
 }
 
+// yt-dlp exposes only the primary DASH URL. Some anonymous responses place it
+// on a non-443 edge. Never connect there or rewrite a signed URL; ask the
+// existing metadata host once for the same representation's HTTPS URLs.
+const dashLimit = 512 * 1024;
+// These mirrors frequently 302-redirect to out-of-scope hosts. Prefer a listed
+// same-track alternative before the first request. Redirect checks remain final.
+const redirectingMirror = host => /^upos-sz-mirrorhw(?:o1)?\.bilivideo\.com$/u.test(host);
+function edgeTrack(format) {
+  const url = URL.parse(format.url ?? '');
+  if (format.protocol !== 'https' || format.has_drm || format.is_drm || format.fragments?.length ||
+      url?.protocol !== 'https:' || url.username || url.password || url.hash ||
+      !(redirectingMirror(url.hostname) && !url.port ||
+        ['8082', '4483'].includes(url.port) &&
+        /^[a-z0-9-]+\.(?:mcdn\.bilivideo\.cn|edge\.mountaintoys\.cn)$/u.test(url.hostname))) return;
+  const match = /^(?:\/v1\/resource)?(\/upgcxcode\/\d{2}\/\d{2}\/(\d{1,20})\/\2(?:_da\d{1,3}(?:x\d{1,3})?)?-\d{1,6}-(\d{1,8})\.m4s)$/u.exec(url.pathname);
+  if (!match || match[3] !== format.format_id) return;
+  // Only non-443 edge URLs may carry the removable delivery prefix.
+  // A usable mirror already participates in exact-path media bindings.
+  return { path: url.port ? match[1] : url.pathname, cid: match[2], format };
+}
+
+// Only positive evidence of a transport fault permits retaining an already
+// validated audio track. A denial, invalid body, or trust failure is terminal.
+const dashTransport = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN',
+  'ENETUNREACH', 'EHOSTUNREACH', 'ERR_STREAM_PREMATURE_CLOSE', 'network-connect-timeout',
+  'network-header-timeout', 'network-body-idle-timeout', 'network-dns-timeout', 'network-dns-temporary']);
+async function completeBiliDash(data, source, net, signal, audit, edges = (data.formats ?? []).filter(Boolean).map(edgeTrack).filter(Boolean)) {
+  const alternates = new Map();
+  if (!edges.length || new Set(edges.map(row => row.cid)).size !== 1) return alternates;
+  const url = new URL('https://api.bilibili.com/x/player/playurl');
+  url.search = new URLSearchParams({ bvid: source.id, cid: edges[0].cid, fnval: '4048', qn: '80' });
+  const deadline = AbortSignal.timeout(15000);
+  let response;
+  try {
+    const headers = { ...sourceHeaders(edges[0].format, source), Referer: source.url, 'Accept-Encoding': 'gzip' };
+    response = await net.request(url, { headers, signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
+    if (response.statusCode !== 200) throw fail(refusalStatuses.has(response.statusCode)
+      ? 'site-http-' + response.statusCode : 'site-metadata-api-error');
+    if (!/^application\/json(?:;|$)/iu.test(response.headers['content-type'] ?? '')) throw fail('site-metadata-invalid');
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response) {
+      if ((size += chunk.length) > dashLimit) throw fail('site-metadata-size-limit');
+      chunks.push(chunk);
+    }
+    if (!response.complete) throw fail('site-metadata-invalid');
+    const bytes = Buffer.concat(chunks, size);
+    const encoding = response.headers['content-encoding'] ?? 'identity';
+    if (!['identity', 'gzip'].includes(encoding)) throw fail('site-metadata-invalid');
+    const play = JSON.parse(encoding === 'gzip' ? gunzipSync(bytes, { maxOutputLength: dashLimit }) : bytes);
+    if (play?.code !== 0) throw fail('site-metadata-api-error');
+    if (play.data?.timelength !== Math.round(data.duration * 1000)) throw fail('site-video-identity-mismatch');
+    let matched = 0;
+    for (const { path, format } of edges) {
+      const audio = format.vcodec === 'none';
+      const rows = play.data.dash?.[audio ? 'audio' : 'video'];
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows) {
+        if (!row || row.codecs !== (audio ? format.acodec : format.vcodec) ||
+            row.mimeType !== (audio ? 'audio/mp4' : 'video/mp4') || row.has_drm || row.is_drm ||
+            (audio ? String(row.id) !== format.format_id : row.width !== format.width || row.height !== format.height)) continue;
+        const urls = [row.baseUrl, ...(Array.isArray(row.backupUrl) ? row.backupUrl : [])];
+        const allowed = urls.filter(raw => typeof raw === 'string' && mediaUrl(raw, source)?.pathname === path);
+        const nonRedirecting = allowed.filter(raw => !redirectingMirror(new URL(raw).hostname));
+        const match = nonRedirecting[0] ?? (mediaUrl(format.url, source) ? undefined : allowed[0]);
+        if (match) {
+          format.url = match;
+          matched++;
+          if (audio) {
+            const chosenHost = new URL(match).hostname;
+            const backup = nonRedirecting.find(raw => new URL(raw).hostname !== chosenHost);
+            if (backup) alternates.set(format, new URL(backup));
+          }
+          break;
+        }
+      }
+    }
+    audit({ stage: 'bili-dash', matched });
+    return alternates;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (dashTransport.has(error?.code) || (deadline.aborted && (error === deadline.reason || error?.code === 'ABORT_ERR'))) {
+      const code = deadline.aborted ? 'network-header-timeout' : error.code;
+      throw Object.assign(fail(/timeout|ETIMEDOUT/u.test(code) ? 'site-metadata-timeout' : 'site-metadata-unavailable'),
+        { dashTransportFailure: code });
+    }
+    if (error instanceof VideoSourceError) throw error;
+    if (/^(?:ERR_TLS_|CERT_|SELF_SIGNED_|DEPTH_ZERO_|UNABLE_TO_VERIFY_|UNABLE_TO_GET_)/u.test(error?.code ?? ''))
+      throw fail('site-metadata-tls-unverified');
+    if (error?.code === 'ERR_BUFFER_TOO_LARGE') throw fail('site-metadata-size-limit');
+    throw fail(response ? 'site-metadata-invalid' : 'site-metadata-api-error');
+  } finally { response?.destroy(); }
+}
+
 function sameTrack(initial, candidate, site) {
   if (site === 'youtube') return ['id','itag','xtags','lmt'].every(key=>candidate.searchParams.getAll(key).length<=1&&
     initial.searchParams.get(key)===candidate.searchParams.get(key));
@@ -202,7 +299,7 @@ const youtubeItag=formatId=>/^(\d{1,5})(?:-drc)?(?:-\d{1,3})?$/u.exec(formatId??
 const originalAudio=row=>/\boriginal\b/iu.test(row.format.format_note??'');
 const defaultAudio=row=>/\(default\)/iu.test(row.format.format_note??'');
 
-export function selectTrack(data, source) {
+function validateExtraction(data, source) {
   if (data?._type === 'playlist' || data?._type === 'multi_video' || data?.entries || data?.is_live || data?.live_status === 'is_upcoming') {
     throw fail('site-single-finished-video-required');
   }
@@ -218,11 +315,20 @@ export function selectTrack(data, source) {
   if (data.has_drm === true || ['premium_only', 'subscriber_only'].includes(data.availability)) {
     throw fail('site-playback-restricted');
   }
+}
+
+function usableAudio(format) {
+  return format?.acodec && format.acodec !== 'none' && !format.has_drm && !format.is_drm && !format.fragments?.length &&
+    format.protocol === 'https' && /^[a-z0-9._-]{1,64}$/iu.test(format.format_id ?? '') &&
+    /^(?:webm|m4a|mp4|mp3|ogg|opus)$/u.test(format.ext ?? '') &&
+    !(format.filesize > maxTrackBytes || format.filesize_approx > maxTrackBytes);
+}
+
+export function selectTrack(data, source, boundAudio) {
+  validateExtraction(data, source);
   const formats = data.formats?.length ? data.formats : [data];
   const candidates = formats.flatMap(format => {
-    if (!format?.acodec || format.acodec === 'none' || format.has_drm || format.is_drm || format.fragments?.length ||
-        format.protocol !== 'https' || !/^[a-z0-9._-]{1,64}$/iu.test(format.format_id ?? '') ||
-        !/^(?:webm|m4a|mp4|mp3|ogg|opus)$/u.test(format.ext ?? '')) return [];
+    if (!usableAudio(format) || (boundAudio !== undefined && format.format_id !== boundAudio)) return [];
     // The pinned extractor labels the platform soundtrack as a music track.
     // It is unsuitable for speech recognition of the video itself.
     if (source.site === 'douyin' && (/(?:UNPLAYABLE|Music track)/iu.test(format.format_note ?? '') ||
@@ -230,12 +336,15 @@ export function selectTrack(data, source) {
     const url = mediaUrl(format.url, source);
     if (!url || (source.site === 'youtube'&&(!youtubeItag(format.format_id)||url.searchParams.get('itag')!==youtubeItag(format.format_id)||
       ['xtags','lmt'].some(key=>url.searchParams.getAll(key).length>1)))) return [];
-    if (format.filesize > maxTrackBytes || format.filesize_approx > maxTrackBytes) return [];
     return [{ format, url, audioOnly: format.vcodec === 'none' }];
   });
   // Use the normal AAC track on YouTube when present. It matches existing AAC
   // archives and avoids treating different encoded tracks as the same source.
   let audio=candidates.filter(row=>row.audioOnly);
+  if (source.site === 'bilibili') {
+    const preferred = audio.filter(row => !redirectingMirror(row.url.hostname));
+    if (preferred.length) audio = preferred;
+  }
   if(source.site==='youtube'){
     const ranked=audio.filter(originalAudio);
     const defaults=audio.filter(defaultAudio);
@@ -243,46 +352,108 @@ export function selectTrack(data, source) {
   }
   const track=(source.site==='youtube'?audio.find(row=>youtubeItag(row.format.format_id)==='140'):undefined)??audio[0]??candidates[0];
   if (!track) throw fail('site-no-supported-http-track');
-  const listed=source.site==='bilibili'&&track.audioOnly&&candidates.find(row=>row.audioOnly&&
-    row.url.hostname!==track.url.hostname&&sameTrack(track.url,row.url,source.site)&&
-    ['format_id','ext','acodec'].every(key=>row.format[key]===track.format[key])&&
-    (!row.format.filesize||!track.format.filesize||row.format.filesize===track.format.filesize));
+  const sameListed = row => row.audioOnly &&
+    row.url.hostname !== track.url.hostname && sameTrack(track.url, row.url, source.site) &&
+    ['format_id', 'ext', 'acodec'].every(key => row.format[key] === track.format[key]) &&
+    (!row.format.filesize || !track.format.filesize || row.format.filesize === track.format.filesize);
+  const listed = source.site === 'bilibili' && track.audioOnly &&
+    (candidates.find(row => sameListed(row) && !redirectingMirror(row.url.hostname)) ?? candidates.find(sameListed));
   if(listed)return {...track,alternate:listed};
   return track;
 }
 
+const biliCid = url => /\/(\d+)(?:_da\d{1,3}(?:x\d{1,3})?)?-\d+-\d+\.m4s$/u.exec(url.pathname)?.[1];
+function usableVideo(f, maxSide, boundVideo) {
+  return f?.acodec === 'none' && f.vcodec && f.vcodec !== 'none' && !f.has_drm && !f.is_drm &&
+    f.protocol === 'https' && f.ext === 'mp4' && !f.fragments?.length &&
+    [f.width, f.height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 8192) &&
+    Math.min(f.width, f.height) <= maxSide && /^[a-z0-9._-]{1,64}$/iu.test(f.format_id ?? '') &&
+    (boundVideo === undefined || f.format_id === boundVideo);
+}
+
 // Pair only representations from this same extraction. URLs stay inside the adapter.
-export function selectVisualTrack(data, source, audio, maxSide, maxWholeBytes) {
+export function selectVisualTrack(data, source, audio, maxSide, maxWholeBytes, boundVideo) {
   if (!audio.audioOnly || !Number.isSafeInteger(maxSide) || maxSide < 1 ||
       !['bilibili','youtube'].includes(source.site) || data.has_drm ||
       (data.availability && data.availability !== 'public')) return;
   const bili = source.site === 'bilibili';
-  const cid = url => /\/(\d+)-\d+-\d+\.m4s$/u.exec(url.pathname)?.[1];
   const stamp = url => url.searchParams.get('lmt');
-  if (bili ? !cid(audio.url) : (!stamp(audio.url) || data.availability !== 'public')) return;
+  if (bili ? !biliCid(audio.url) : (!stamp(audio.url) || data.availability !== 'public')) return;
   const eligible = (data.formats ?? []).filter(f => {
-    if (f.acodec !== 'none' || !f.vcodec || f.vcodec === 'none' || f.has_drm || f.is_drm ||
-        f.protocol !== 'https' || f.ext !== 'mp4' || f.fragments?.length ||
-        ![f.width,f.height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 8192) ||
-        Math.min(f.width,f.height) > maxSide || !/^[a-z0-9._-]{1,64}$/iu.test(f.format_id ?? '')) return false;
+    if (!usableVideo(f, maxSide, boundVideo)) return false;
     const url = mediaUrl(f.url, source);
     if (!url) return false;
-    if (bili) return cid(url) === cid(audio.url);
+    if (bili) return biliCid(url) === biliCid(audio.url);
     if (!Number.isSafeInteger(f.filesize) || f.filesize <= 0 || f.filesize > maxWholeBytes) return false;
     return stamp(url) && url.searchParams.get('id') === audio.url.searchParams.get('id') &&
       url.searchParams.get('itag') === youtubeItag(f.format_id) &&
       ['lmt','xtags'].every(key => url.searchParams.getAll(key).length <= 1);
   });
-  const format = pickVideoFormat(eligible, maxSide);
+  const preferred = bili ? eligible.filter(row => !redirectingMirror(new URL(row.url).hostname)) : eligible;
+  const format = pickVideoFormat(preferred.length ? preferred : eligible, maxSide);
   if (!format) return;
   const url = new URL(format.url);
-  const version = bili ? [cid(url),audio.url.pathname,url.pathname] :
+  const version = bili ? [biliCid(url),audio.url.pathname,url.pathname] :
     [stamp(audio.url),stamp(url),url.searchParams.get('xtags')];
   const binding = { site: source.site, object: source.id, part: source.part, edition: data.release_timestamp ?? data.timestamp ?? null,
     duration: data.duration, audio: audio.format.format_id, video: format.format_id,
     width: format.width, height: format.height, bytes: format.filesize ?? null,
     pair: createHash('sha256').update(JSON.stringify(version)).digest('hex') };
   return { binding, format, url };
+}
+
+// Preserve the already selected representation. A blocked edge for an
+// unrelated track is never a reason to query the playback API.
+export async function selectBiliTrack(data, source, net, signal, audit = () => {}, { boundAudio, boundVideo, visualMaxSide, onDiagnostic } = {}) {
+  let selected;
+  try { selected = selectTrack(data, source, boundAudio); }
+  catch (error) { if (error.code !== 'site-no-supported-http-track') throw error; }
+  const visual = Number.isSafeInteger(visualMaxSide) && visualMaxSide > 0;
+  const wantsVideo = visual && (!selected || selected.audioOnly);
+  const video = selected && wantsVideo &&
+    selectVisualTrack(data, source, selected, visualMaxSide, undefined, boundVideo);
+  const cid = selected && biliCid(selected.url);
+  const formats = Array.isArray(data?.formats) ? data.formats : [];
+  // Inspect only chosen representations, or eligible candidates for a missing
+  // track. edgeTrack accepts the two redirect-prone mirrors and non-443 edges.
+  const edges = formats.filter(f =>
+    (selected ? selected.audioOnly && f === selected.format :
+      usableAudio(f) && f.vcodec === 'none' && (boundAudio === undefined || f.format_id === boundAudio)) ||
+    (wantsVideo && (video ? f === video.format : usableVideo(f, visualMaxSide, boundVideo)))
+  ).map(edgeTrack).filter(edge => edge && (!selected || edge.cid === cid));
+  if (!selected && !edges.some(edge => edge.format.vcodec === 'none')) throw fail('site-no-supported-http-track');
+  if (!edges.length) return selected;
+  let alternates;
+  try { alternates = await completeBiliDash(data, source, net, signal, audit, edges); }
+  catch (error) {
+    signal?.throwIfAborted();
+    const detail = { stage: 'bili-dash', site: source.site, mode: 'anonymous', code: error.code,
+      ...(error.dashTransportFailure && { transportCode: error.dashTransportFailure }),
+      ...(/^site-http-[45]\d{2}$/u.test(error.code) && { httpStatus: Number(error.code.slice(-3)) }) };
+    if (!selected || !error.dashTransportFailure) { onDiagnostic?.(detail); throw error; }
+    audit({ ...detail, retainedAudio: true });
+  }
+  if (!selected) {
+    const track = selectTrack(data, source, boundAudio);
+    if (!track.alternate && alternates?.has(track.format)) {
+      const altUrl = alternates.get(track.format);
+      if (altUrl.hostname !== track.url.hostname && sameTrack(track.url, altUrl, source.site)) {
+        return { ...track, alternate: { format: track.format, url: altUrl, audioOnly: true } };
+      }
+    }
+    return track;
+  }
+  // selectTrack captured a separate URL object. Update that exact selection
+  // without reranking other formats or changing the original track identity.
+  const url = mediaUrl(selected.format.url, source);
+  if (!url || !sameTrack(selected.url, url, source.site)) throw fail('site-video-identity-mismatch');
+  const existingAlt = selected.alternate && selected.alternate.url.hostname !== url.hostname
+    ? selected.alternate : undefined;
+  const dashAltUrl = !existingAlt ? alternates?.get(selected.format) : undefined;
+  const alternate = existingAlt ?? (dashAltUrl && dashAltUrl.hostname !== url.hostname &&
+    sameTrack(url, dashAltUrl, source.site)
+    ? { format: selected.format, url: dashAltUrl, audioOnly: true } : undefined);
+  return alternate ? { ...selected, url, alternate } : { format: selected.format, url, audioOnly: selected.audioOnly };
 }
 
 function formatSummary(data, source) {
@@ -543,10 +714,10 @@ export function createPublicSourceAdapter({
     throw fail('site-transport-not-configured');
   }
 
-  const scopeFor = (signal, deadline, allowedHosts, scopeAudit = audit) => {
+  const scopeFor = (site, signal, deadline, allowedHosts, scopeAudit = audit) => {
     const timer = AbortSignal.timeout(deadline);
     const requestScope = signal ? AbortSignal.any([timer, signal]) : timer;
-    return createSiteTransport({ mode: effectiveMode, port: proxyPort, allowedHosts, signal: requestScope, audit: scopeAudit });
+    return createSiteTransport({ mode: effectiveMode, port: proxyPort, site, allowedHosts, signal: requestScope, audit: scopeAudit });
   };
 
   async function resolveShare(raw, { signal, privacy } = {}) {
@@ -555,7 +726,7 @@ export function createPublicSourceAdapter({
     if (source.site === 'local') throw fail('site-unsupported-public-source');
     if (!source.share) return source.url;
     const shareHosts = siteRules[source.site].share;
-    const net = scopeFor(signal, 30000, { test: host => shareHosts.includes(host) });
+    const net = scopeFor(source.site, signal, 30000, { test: host => shareHosts.includes(host) });
     let next = source;
     const seen = new Set();
     try {
@@ -580,7 +751,8 @@ export function createPublicSourceAdapter({
     } finally { net.close(); }
   }
 
-  async function open(raw, { signal, allowSiteLogin = false, privacy, onAccess, onDiagnostic, onTransfer } = {}) {
+  async function open(raw, { signal, allowSiteLogin = false, privacy, onAccess, onDiagnostic, onTransfer,
+    visualMaxSide, boundAudio, boundVideo } = {}) {
     if (privacy === 'local_only') throw fail('video-egress-forbidden');
     const source = readVideoLink(raw);
     if (source.site === 'local') throw fail('site-unsupported-public-source');
@@ -600,9 +772,13 @@ export function createPublicSourceAdapter({
       }
     }
     let trace;
-    const net = scopeFor(signal,(source.site==='bilibili'?240:45)*60*1000,{test:host=>rules.metadata.test(host)||rules.cdn.test(host)},event=>{
+    const net = scopeFor(source.site,signal,(source.site==='bilibili'?240:45)*60*1000,{test:host=>rules.metadata.test(host)||rules.cdn.test(host)},event=>{
       audit(event);
       if (trace) {
+        if (event.stage === 'dns-resolved') {
+          trace.resolver = event.resolver;
+          trace.dnsFallback ||= event.fallback;
+        }
         if (event.stage === 'metadata-connect') trace.connected++;
         if (event.stage === 'metadata-connect-denied') trace.denied++;
         if (['metadata-dns-failed','metadata-upstream-failed'].includes(event.stage)) trace.failure = event;
@@ -617,7 +793,8 @@ export function createPublicSourceAdapter({
         if (state !== 'configured-unverified' && state !== 'unconfigured') throw fail('site-login-unavailable');
         usedLogin = state === 'configured-unverified';
       }
-      const proxy = await net.metadataProxy(rules.metadata);
+      const proxy = await net.metadataProxy(rules.metadata, source.site === 'bilibili'
+        ? { maxInboundBytes: 16 * 1024 * 1024 - dashLimit } : {});
       let data;
       try {
         const readAttempt = async (cookieFile, attemptNumber) => {
@@ -648,6 +825,7 @@ export function createPublicSourceAdapter({
             trace = undefined;
             onDiagnostic?.({stage:'metadata',site:source.site,mode,code,spawned,exitCode,attemptNumber,
               elapsedMs:Math.round(performance.now() - started), connected:attempt.connected, denied:attempt.denied,
+              ...(attempt.resolver && {resolver:attempt.resolver,dnsFallback:attempt.dnsFallback}),
               ...(source.site==='youtube'&&extractorHint&&{extractorHint}),
               ...(attempt.failure && {transportStage:attempt.failure.stage, transportCode:attempt.failure.code,
                 ...(attempt.failure.proxyStatus !== undefined && {proxyStatus:attempt.failure.proxyStatus})}),
@@ -678,7 +856,12 @@ export function createPublicSourceAdapter({
       } finally { await proxy.close(); }
 
       let selected;
-      try { selected = selectTrack(data, source); }
+      try {
+        if (source.site === 'bilibili' && !usedLogin && data && (data.availability == null || data.availability === 'public') &&
+            Array.isArray(data.formats) && data.formats.length <= 128) {
+          selected = await selectBiliTrack(data, source, net, signal, audit, { visualMaxSide, boundAudio, boundVideo, onDiagnostic });
+        } else selected = selectTrack(data, source, source.site === 'bilibili' ? boundAudio : undefined);
+      }
       catch (error) {
         if(error.code==='site-no-supported-http-track')onDiagnostic?.({stage:'track-selection',site:source.site,code:error.code,
           ...(Number.isFinite(data.duration)&&{durationSeconds:data.duration}),publiclyListed:data.availability==='public'&&!usedLogin,
@@ -723,7 +906,7 @@ export function createPublicSourceAdapter({
       const openTrack=options=>openRendition(options);
       function visualTrack(maxSide, maxWholeBytes) {
         if (accessRestricted || usedLogin) return;
-        const selectedVideo = selectVisualTrack(data,source,selected,maxSide,maxWholeBytes);
+        const selectedVideo = selectVisualTrack(data,source,selected,maxSide,maxWholeBytes,source.site === 'bilibili' ? boundVideo : undefined);
         if (!selectedVideo) return;
         return { binding: selectedVideo.binding, open: opts => openRendition(opts,selectedVideo) };
       }

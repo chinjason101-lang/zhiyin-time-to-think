@@ -5,8 +5,10 @@ const biliHosts = ['www.bilibili.com', 'm.bilibili.com', 'bilibili.com'];
 export const biliShareHosts = Object.freeze(['b23.tv', 'bili2233.cn']);
 const biliList = /^\/list\/(?:watchlater|ml[1-9]\d*|[1-9]\d*)\/?$/u;
 const bvId = /^BV[A-Za-z0-9]{10}$/u;
-const biliTailBoundary = /(?:\/video\/BV[A-Za-z0-9]{10}\/?|[?&](?:bvid=BV[A-Za-z0-9]{10}|p=[1-9]\d{0,5}))$/u;
+const biliPathBoundary = /\/video\/BV[A-Za-z0-9]{10}\/?$/u;
+const biliQueryBoundary = /^(?:bvid=BV[A-Za-z0-9]{10}|p=[1-9]\d{0,5})$/u;
 const explicitTask = /(?:分析|总结|概括|解读|讲解|帮我看|看看|看一下|(?:再试|帮我试)(?:一?下|一?次)|转写|转录|提取字幕|analy[sz]e|summari[sz]e|transcri(?:be|ption)|\b(?:try again|(?:check|review|look at|watch)\s+(?:this |the )?(?:video|link))\b)/iu;
+const singleLinkCommand = /^\s*(?:请\s*|帮我\s*){0,2}(?:优先\s*处理|继续(?:\s*(?:处理|分析|总结|转写))?|续办|处理)\s*(?:(?:这|那|该)(?:个|条|段|支)?\s*)?(?:视频|链接)?[\s。！!.]*$/u;
 const evidenceCommand = /(?:(?:给我|列出|提供|生成|展示)\s*(?:视频|节目|片段|这段视频|这条视频)?(?:时间轴|时间线|原话|分镜|简报)|(?:定位|放大|读出|核对)\s*(?:视频中的|画面上的|那句|原话|某张|画面|图表|分镜|第\s*\d))/giu;
 const videoQuestion = /(?:视频[中里]|片[中里]).{0,160}(?:[?？]|为什么|哪里|哪一句|在哪|如何|怎么|是否|什么|哪一|哪个|有无)/iu;
 // 别 negates an instruction in 请别 or 可别, but is part of an affirmative
@@ -36,14 +38,14 @@ export function picturePolicy(text) {
 }
 
 const noWatch = new RegExp(String.raw`(?:不(?:要|用|必|需(?:要)?)?|请勿|切勿|禁止|${standaloneBie}|无须|无需)\s*(?:再|帮我)?\s*看(?:一下|看)?\s*(?!视频(?:画面|截图|图像|帧))(?:(?:(?:这|那|该)(?:个|条|段|支)?)?(?:视频|链接)|$)`, 'iu');
-const cancelTask = new RegExp(String.raw`(?:(?:不(?:要|用|必|需(?:要)?)?|请勿|切勿|禁止|${standaloneBie}|无须|无需)\s*(?:再|帮我|进行|做|去)?\s*(?:视频)?(?:分析|总结|概括|解读|转写|处理|试(?:一?下|一?次))|(?:仅|只)(?:作|做|供)?(?:引用|记录|转发|参考)|(?:do\s+not|don['’]t|never)\s+(?:analy[sz]e|summari[sz]e|transcribe|try again|(?:check|review|watch|look at)\s+(?:this |the )?(?:video|link))|(?:for\s+)?reference only)`, 'iu');
+const cancelTask = new RegExp(String.raw`(?:(?:不(?:要|用|必|需(?:要)?)?|请勿|切勿|禁止|${standaloneBie}|无须|无需)\s*(?:(?:再|帮我|进行|做|去|继续|优先)\s*){0,3}(?:视频)?(?:分析|总结|概括|解读|转写|续办|处理|试(?:一?下|一?次))|(?:仅|只)(?:作|做|供)?(?:引用|记录|转发|参考)|(?:do\s+not|don['’]t|never)\s+(?:analy[sz]e|summari[sz]e|transcribe|try again|(?:check|review|watch|look at)\s+(?:this |the )?(?:video|link))|(?:for\s+)?reference only)`, 'iu');
 const platformShare = /(?:复制.{0,80}(?:打开|链接)|(?:打开|进入)(?:抖音|哔哩哔哩|B站)|来自(?:哔哩哔哩|抖音)分享)/iu;
 const localBackend = /(?:(?:只在|仅在)?本地\s*(?:ASR|识别|转写|语音识别)|CrispASR|local\s+(?:ASR|transcription))/giu;
 const cloudBackend = /(?:(?:云端|云)\s*(?:ASR|识别|转写|语音识别)|cloud\s+(?:ASR|transcription))/giu;
 const externalBan = new RegExp(String.raw`(?:仅限本地|完全离线|全程(?:离线|本地)|(?:只|仅)(?:允许)?(?:在|用)?(?:本地|本机)(?:处理|运行|分析)|(?:不(?:允许|要|用|得|能|可|准|许)?|请勿|切勿|严禁|禁止|${standaloneBie}|无需|no|do\s+not|don['’]t|never)\s*(?:把[^，。；\n]{0,24}?|将[^，。；\n]{0,24}?)?(?:上传|外发|出站|联网|外传|发(?:送)?(?:到|给|至)(?:任何)?(?:外部|第三方|远程|服务器|云)|upload|send\s+outside)|local[-_ ]only|(?:no|do\s+not)\s+cloud(?!\s+(?:ASR|transcription))|(?:entirely|fully)\s+(?:local|offline))`, 'iu');
-const reTranscribe = new RegExp(String.raw`(?:重(?:新|做)\s*(?:(?:用|使用)\s*)?(?:本地|云端?)?\s*(?:(?:ASR|CrispASR)\s*)?(?:做|进行)?\s*(?:转写|转录|识别)|重转写|(?:不要|不用|请勿|跳过|忽略|${standaloneBie}用)\s*(?:再?使用|复用|用)?\s*(?:已有|现有|缓存(?:的)?|旧)?\s*(?:字幕|转写|转录|L0)|re[- ]?transcribe|transcribe\s+again|(?:skip|ignore)\s+(?:existing\s+)?(?:captions|subtitles|transcripts))`, 'giu');
+const reTranscribe = new RegExp(String.raw`(?:重新\s*处理|重做(?:这个|该|这条)?视频|重做(?=\s*(?:https?:|BV|$))|重(?:新|做)\s*(?:(?:用|使用)\s*)?(?:本地|云端?)?\s*(?:(?:ASR|CrispASR)\s*)?(?:做|进行)?\s*(?:转写|转录|识别)|重转写|(?:不要|不用|请勿|跳过|忽略|${standaloneBie}用)\s*(?:再?使用|复用|用)?\s*(?:已有|现有|缓存(?:的)?|旧)?\s*(?:字幕|转写|转录|L0)|re[- ]?transcribe|transcribe\s+again|(?:skip|ignore)\s+(?:existing\s+)?(?:captions|subtitles|transcripts))`, 'giu');
 const explicitlySkipEvidence = new RegExp(String.raw`(?:不要|不用|请勿|跳过|忽略|${standaloneBie}用)\s*(?:再?使用|复用|用)?\s*(?:已有|现有|旧)?\s*(?:字幕|转写结果|转录结果|L0)`, 'iu');
-const negated = new RegExp(String.raw`(?:不要|不用|请勿|切勿|禁止|${standaloneBie}|无需|无须|不必|不要再|不|do\s+not|don['’]t|never|no)\s*(?:再|仅|只|使用|采用|用|选|want|use|choose|run|perform|need|a|the|\s)*$`, 'iu');
+const negated = new RegExp(String.raw`(?:不要|不用|请勿|切勿|禁止|${standaloneBie}|无需|无须|不必|不要再|不|do\s+not|don['’]t|never|no)\s*(?:再|仅|只|使用|采用|用|走|调用|选|want|use|choose|run|perform|need|a|the|\s)*$`, 'iu');
 const routeMarkers = /(?:第\s*[一二三四五六七八九十\d]+\s*(?:条|个|段|部)|前者|后者|(?:上|下)面这个|(?:first|second|third|last)\s+(?:link|video))/iu;
 const punctuationOnly = /^[\s,.:;!?，。：；！？、\[\]()（）<>\-+*\d]*$/u;
 const secondsRange = /(?<![\d.:])(?:第\s*|从\s*)?(\d{1,6}(?:\.\d{1,3})?)\s*(?:秒(?:钟)?|s(?:ec(?:onds?)?)?\b)?\s*(?:至|到|[-–—~～])\s*(\d{1,6}(?:\.\d{1,3})?)\s*(?:秒(?:钟)?|s(?:ec(?:onds?)?)?\b)(?!\s*(?:以外|之外|除外))/giu;
@@ -112,10 +114,13 @@ function separateBiliText(token) {
   const prefix = token.slice(0, start);
   const text = token.slice(start);
   if (/[&=#?/%]/u.test(text) || prefix.includes('#')) return { link: token, text: '' };
-  const bareQuery = prefix.endsWith('&') && prefix.includes('?');
+  const query = prefix.indexOf('?');
+  const bareQuery = query >= 0 && prefix.endsWith('&');
+  const objectBoundary = query < 0 ? biliPathBoundary.test(prefix) :
+    biliQueryBoundary.test(prefix.slice(Math.max(query, prefix.lastIndexOf('&')) + 1));
   const short = URL.parse(prefix);
   const shortBoundary = short && biliShareHosts.includes(short.hostname) && !short.search && !short.hash;
-  if (!bareQuery && !biliTailBoundary.test(prefix) && !shortBoundary) return { link: token, text: '' };
+  if (!bareQuery && !objectBoundary && !shortBoundary) return { link: token, text: '' };
   const link = bareQuery ? prefix.slice(0, -1) : prefix;
   try {
     if (readVideoLink(link).site === 'bilibili') return { link, text };
@@ -180,7 +185,11 @@ function nonNegated(text, pattern) {
 
 function flags(text) {
   const local = nonNegated(text, localBackend);
+  // A route followed by an action is an explicit choice even without "ASR".
+  local.push(...nonNegated(text, /(?:本地|\blocal\b)\s*(?=(?:重新|继续|优先|再)?(?:处理|分析|重试|重做|总结|解读))/giu));
   const cloud = nonNegated(text, cloudBackend);
+  cloud.push(...nonNegated(text, /(?:云端|\bcloud\b)\s*(?=(?:重新|继续|优先|再)?(?:处理|分析|重试|重做|总结|解读))/giu));
+  if (/(?:不要|不允许|禁止|不准|不可以|不得|请勿|不能|不用|不走|别用|不使用)\s*(?:再|使用|调用|走|用|\s)*(?:云端|云服务|Cloud\b)/iu.test(text)) cloud.push(false);
   const localRequested = local.includes(true) || cloud.includes(false);
   const localDenied = local.includes(false);
   const cloudRequested = cloud.includes(true);
@@ -245,7 +254,8 @@ export function requestVideos(content) {
   const selected = selection(words,items.filter(item=>item.status!=='failed').length);
   const evidence = [...words.matchAll(evidenceCommand)].some(match => !negated.test(words.slice(0,match.index)));
   const visualRequest = /(?:^|[，。！？\s])(?:请|帮我)?(?:看|读出|核对|检查|描述|放大)(?:第\s*\d+(?:\.\d+)?\s*秒的?)?(?:视频)?(?:画面|屏幕|图表|分镜|界面)/u.test(words);
-  const recognized = visualRequest || explicitTask.test(words) || evidence || videoQuestion.test(words) ||
+  const recognized = visualRequest || explicitTask.test(words) || (candidates.length === 1 && singleLinkCommand.test(words)) ||
+    evidence || videoQuestion.test(words) ||
     policy.localRequested || policy.localDenied || policy.cloudRequested ||
     policy.privateRequest || policy.force || !!selected.requested || !!selected.error;
   if (!recognized && !punctuationOnly.test(words) && !platformShare.test(words)) return;
@@ -257,6 +267,7 @@ export function requestVideos(content) {
   const policyError = candidates.length > 8 ? 'too-many-video-links' :
     distinctScopes ? 'split-video-policies' : conflict ? 'conflicting-video-policy' : selected.error;
   return withItems({ preferred, privacy, explicitLocal: preferred === 'Local', forceRetranscribe: policy.force,
+    ...(policy.cloudRequested && { explicitCloud: true }),
     ...(policy.localDenied && { localForbidden: true }),
     ...(selected.requested && { requested: selected.requested }),
     ...(policyError && { policyError }) }, items);
@@ -322,6 +333,6 @@ export function resolveVideoRoute(intent, { cloudEnabled, cloudPermitted, localR
     return { targetDefault, route: localReady === true ? 'Local' : 'Blocked', automaticCloud: false };
   }
   if (cloudEnabled === true && cloudPermitted === true) return { targetDefault, route: 'Cloud', automaticFallback: false };
-  return { targetDefault, route: localReady === true && !intent.localForbidden ? 'Local' : 'Blocked', automaticFallback: false,
+  return { targetDefault, route: localReady === true && !intent.localForbidden && !intent.explicitCloud ? 'Local' : 'Blocked', automaticFallback: false,
     reason: cloudEnabled === true ? 'cloud-scope-unapproved' : 'cloud-not-enabled' };
 }

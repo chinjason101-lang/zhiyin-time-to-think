@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { verifyRenewedBinding } from './renewal.mjs';
+import { unpriced, unpricedReceipt, verifyHold } from './unpriced.mjs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,10 +12,12 @@ const digest = /^[a-f0-9]{64}$/;
 async function bindDailyReceipt(dir, binding, marker, receipt, l0Id, startSample, endSample, upload) {
   const { owner, authorizationVersion, sourceKey, cloudGrant } = binding;
   assert.ok(binding.effective === 'Cloud' && cloudGrant?.mode === 'daily' && marker.billingScope === 'daily' &&
-    marker.protocol === 'sse' && marker.quotaId === cloudGrant.windowId &&
+    marker.protocol === 'sse' &&
     cloudGrant.authorizationVersion === authorizationVersion && cloudGrant.sourceKey === sourceKey &&
     cloudGrant.ownerSha256 === hash(JSON.stringify(owner)) && marker.encodedSha256 === binding.representation.digest &&
     cloudGrant.ranges.some(r=>r.from<=startSample&&endSample<=r.to));
+  if(marker.renewalSha256!==undefined)verifyRenewedBinding(dirname(dirname(dir)),binding,marker.quotaId,marker.renewalSha256,false);
+  else assert.equal(marker.quotaId,cloudGrant.windowId);
   const [request, transport] = await Promise.all(['request.json', 'cloud-transport-sse.json'].map(async name =>
     JSON.parse(await readFile(join(dir, name), 'utf8'))));
   assert.deepEqual(request.owner, owner);
@@ -32,6 +36,8 @@ async function bindDailyReceipt(dir, binding, marker, receipt, l0Id, startSample
     assert.equal(settlement?.state, receipt.state);
     assert.equal(settlement.quota, marker.quotaId);
     const paid = JSON.parse(settlement.row);
+    if(receipt.state===unpriced) verifyHold(dirname(dirname(dir)),{...settlement,scope});
+    assert.equal(paid.renewalSha256,marker.renewalSha256);
     for (const [key, value] of Object.entries({ owner, authorizationVersion, sourceKey, jobId: l0Id,
       from: startSample, to: endSample, wavSha256: upload, quotaId: marker.quotaId, state: receipt.state,
       status: receipt.status, requestId: receipt.requestId, usage: receipt.usage, estimateNanoCny: receipt.estimateNanoCny,
@@ -91,11 +97,21 @@ export async function importCloudSlice({ dir, l0Id, startSample, endSample, audi
   assert.match(receipt.requestId, /^[A-Za-z0-9_-]{1,160}$/);
   assert.equal(receipt.status, 200);
   let recovered;
+  if (receipt.state===unpriced && !recoveryBinding) {
+    assert.ok(cloudBinding && resultStatus==='completed');
+    recoveryBinding=cloudBinding;
+  }
   if (recoveryBinding) {
-    assert.ok(resultStatus === 'failed' || resultStatus === null);
-    assert.ok(['completed','incomplete-timestamps'].includes(receipt.state) && marker.mode === 'live');
+    assert.ok((receipt.state===unpriced && resultStatus==='completed') || resultStatus === 'failed' || resultStatus === null);
+    assert.ok(['completed','incomplete-timestamps',unpriced].includes(receipt.state) && (marker.mode === 'live'||(receipt.state===unpriced&&marker.mode==='rehearsal')));
     await bindDailyReceipt(dir, recoveryBinding, marker, receipt, l0Id, startSample, endSample, upload);
-    recovered = receipt.replay && assessTranscript(receipt.replay,endSample-startSample);
+    if(receipt.state===unpriced){
+      const raw=await readFile(join(dir,'cloud-unsettled.json'));
+      const transport=JSON.parse(await readFile(join(dir,'cloud-transport-sse.json')));
+      assert.deepEqual(unpricedReceipt(marker,transport,raw,{reviewedLegacy:receipt.issue==='nonmonotone-usage'}),receipt);
+      recovered=assessTranscript(JSON.parse(raw).replay,endSample-startSample);
+      if(resultStatus==='completed')assert.equal(JSON.parse(resultData).response.text,recovered.sentences.map(s=>s.text).join('\n'));
+    } else recovered = receipt.replay && assessTranscript(receipt.replay,endSample-startSample);
   } else assert.equal(receipt.state,'completed');
   if (receipt.replay && !recoveryBinding) {
     assert.equal(receipt.textCoverage, 'complete');
@@ -109,10 +125,12 @@ export async function importCloudSlice({ dir, l0Id, startSample, endSample, audi
     assert.equal(receipt.precision, verified.precision);
     assert.deepEqual(receipt.sentences, verified.sentences);
   }
-  const usage = receipt.usage;
-  assert.ok([usage.duration, usage.input_tokens, usage.output_tokens, usage.total_tokens].every(n => Number.isSafeInteger(n) && n >= 0));
-  assert.equal(usage.total_tokens, usage.input_tokens + usage.output_tokens);
-  assert.equal(receipt.estimateNanoCny, usage.input_tokens * 800 + usage.output_tokens * 2700);
+  if(receipt.state!==unpriced){
+    const usage = receipt.usage;
+    assert.ok([usage.duration, usage.input_tokens, usage.output_tokens, usage.total_tokens].every(n => Number.isSafeInteger(n) && n >= 0));
+    assert.equal(usage.total_tokens, usage.input_tokens + usage.output_tokens);
+    assert.equal(receipt.estimateNanoCny, usage.input_tokens * 800 + usage.output_tokens * 2700);
+  }
 
   const spans = [];
   let at = startSample;

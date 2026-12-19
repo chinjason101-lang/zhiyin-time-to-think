@@ -5,7 +5,7 @@ import { mkdir, stat, writeFile, readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
-import { defaults, windowsEnvironment } from './config.mjs';
+import { defaults, windowsEnvironment, workerInterpreter } from './config.mjs';
 import { launchChild } from './child-worker.mjs';
 import { createGuard } from './guard.mjs';
 import { createGateway } from './server.mjs';
@@ -104,8 +104,8 @@ const gateway = createGateway({
     if (config.backend === 'DashScope') return cloudRuntime.launch(generation, journal);
     if (!pythonExe) throw new ServiceError(409, 'Local ASR Python runtime is not configured');
     const worker = launchChild({
-      executable: pythonExe, generation, config, journal, env, cwd: stage,
-      args: ['-I', '-X', 'utf8', '-B', '-u', join(stage, config.backend === 'C' ? 'crisp_worker.py' : 'worker.py'),
+      executable: workerInterpreter(pythonExe), generation, config, journal, env, cwd: stage,
+      args: ['-I', '-S', '-X', 'utf8', '-B', '-u', join(stage, config.backend === 'C' ? 'crisp_worker.py' : 'worker.py'),
         data, join(data, 'runtime-' + config.backend + '.json')],
     });
     guard.watch(worker, () => gateway.lifecycle.active ? 'active' : gateway.lifecycle.state);

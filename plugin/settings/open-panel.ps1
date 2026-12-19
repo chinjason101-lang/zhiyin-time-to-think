@@ -190,7 +190,7 @@ $script:i18n = @{
         KeySaveErr          = '无法保存。请检查业务空间标识、Key 格式和本机存储。'
         KeyDisabled         = '云端 ASR Key 已停用。'
         BudgetSaved         = '已保存日常云端 ASR 的每日估算上限。'
-        BudgetSaveErr       = '无法保存。请输入至少 0.05 元的估算金额，并确认日常云端 ASR 已获发布许可。'
+        BudgetSaveErr       = '请输入至少 0.05 元，并确认本机设置目录可以写入。'
         BudgetTurnedOff     = '已关闭日常云端 ASR 的新派发。'
         BudgetOffErr        = '无法关闭。请检查本机发布设置。'
         MediaDialogTitle    = '选择要授权给当前所选会话的媒体'
@@ -485,6 +485,10 @@ $controls.KeySave.Add_Click({
         }
         if ($secure.Length -eq 0) {
             $controls.Notice.Text = if ($wsUpdated) { T 'KeyWorkspaceSaved' } else { T 'KeyNoChange' }
+            return
+        }
+        if (!$label -and !(Get-VideoBeijingWorkspace $DataRoot)) {
+            $controls.Notice.Text = T 'WorkspacePrompt'
             return
         }
         Set-VideoSettingsBailian $DataRoot $secure

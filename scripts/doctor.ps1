@@ -22,7 +22,7 @@ $osArch = Get-ZhiyinOsArchitecture
 $isX64 = ($osArch -ieq 'X64')
 $dshApp = Find-ZhiyinDshApp $resolvedHome
 
-$node = Find-ZhiyinTool -Name 'node.exe' -DshHome $resolvedHome -EnvVar 'ZHIYIN_NODE_PATH' -ConfigKey 'node'
+$node = Find-ZhiyinTool -Name 'node.exe' -DshHome $resolvedHome -EnvVar 'ZHIYIN_NODE_PATH' -ConfigKey 'node' -ExtraDirs @((Join-Path $env:ProgramFiles 'nodejs'))
 $nodeVer = $null
 $nodeSqliteOk = $false
 if ($node) {
@@ -200,15 +200,16 @@ if ($dataRoot) {
                 }
             }
 
-            $versionMatchesInstalled = [bool]((-not $installedVersion) -or ($rtVersion -ceq $installedVersion))
-            $entryMatchesInstalled = $true
+            $versionMatchesInstalled = [bool]($installedVersion -and ($rtVersion -ceq $installedVersion))
+            $entryMatchesInstalled = $false
             if ($installedEntryReal -and $rtEntry) {
                 try {
                     $entryMatchesInstalled = Test-ZhiyinSamePath $rtEntry $installedEntryReal
                 } catch { $entryMatchesInstalled = $false }
             }
 
-            $regTools = if ($null -ne $rt.PSObject.Properties['registered'] -and $rt.registered) { @($rt.registered) } else { @() }
+            $regTools = @(if ($null -ne $rt.PSObject.Properties['registered'] -and $rt.registered) { $rt.registered })
+            $requiredTools = @('video_help','video_locate','video_prefetch','video_probe','video_report','video_status','video_storyboard','video_subtitles','video_zoom')
             if (-not $runtimePidAlive) {
                 $runtimeStaleReason = 'pid-not-running'
             } elseif (-not $pidIdentityValid) {
@@ -217,7 +218,7 @@ if ($dataRoot) {
                 $runtimeStaleReason = 'version-mismatch'
             } elseif (-not $entryMatchesInstalled) {
                 $runtimeStaleReason = 'entry-mismatch'
-            } elseif ($regTools.Count -ne 9) {
+            } elseif (@($regTools).Count -ne 9 -or @($requiredTools | Where-Object { $regTools -cnotcontains $_ }).Count -gt 0) {
                 $runtimeStaleReason = 'incomplete-tools'
             }
 
@@ -235,6 +236,7 @@ if ($dataRoot) {
                 processName = $procName
                 staleReason = $runtimeStaleReason
                 effective = if ($null -ne $rt.PSObject.Properties['effective']) { [string]$rt.effective } else { $null }
+                nativeOwnerBridge = if ($null -ne $rt.PSObject.Properties['nativeOwnerBridge']) { [bool]$rt.nativeOwnerBridge } else { $null }
                 networkMode = if ($null -ne $rt.PSObject.Properties['networkMode']) { [string]$rt.networkMode } else { $null }
                 pwshAvailable = if ($null -ne $rt.PSObject.Properties['pwshAvailable']) { [bool]$rt.pwshAvailable } else { $null }
                 localAsrReady = if ($null -ne $rt.PSObject.Properties['localAsrReady']) { [bool]$rt.localAsrReady } else { $null }

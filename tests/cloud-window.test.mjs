@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {inspectRecoveryState,reconcileUnsettledJob} from '../plugin/host/recovery.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -78,6 +79,15 @@ async function fixture(t, { seconds, responses }) {
         return;
       }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (typeof response === 'object') {
+        const text='Testing.', sentence={sentence_id:1,channel_id:0,begin_time:0,end_time:900,
+          sentence_end:true,text,words:[{begin_time:0,end_time:900,text:'Testing',punctuation:'.',fixed:true}]};
+        const event=(usage,output)=>frame({request_id:row.requestId,output,usage});
+        const usage=(duration,n)=>({duration,input_tokens:100,output_tokens:n,total_tokens:100+n});
+        res.write(event(usage(3,response.peak),{text:''}));
+        res.end(event(response.missing?undefined:usage(1,response.final),{text,sentence})+'data: [DONE]\r\n\r\n');
+        return;
+      }
       if (response === 'large') {
         for (let i = 0; i < 64; i++) {
           if (!res.write(`:${'x'.repeat(40_000)}\r\n\r\n`)) await once(res, 'drain');
@@ -137,7 +147,7 @@ async function fixture(t, { seconds, responses }) {
       return reply.body.l0_id;
     }, history);
   } });
-  return { data, posts, history, submit, usage: () => dailyCloudUsage(root, { now: day }),
+  return { data, root, releasePolicyPath, posts, history, submit, closeGateway:()=>gateway.close(), ready:()=>runtime.ready(), usage: () => dailyCloudUsage(root, { now: day }),
     async recognize() {
       return analyze({ owner, media, source, cached: { path, verified: { bytes: encoded.length, sha256 } },
         effective: 'Cloud', authorizationVersion, cloudGrant, taskDirectory, directory: join(root, randomUUID()),
@@ -243,4 +253,78 @@ test('300 second hard bound, 180 second silence planning, and unchanged local de
   local.push(voice);
   assert.deepEqual(cloud.next(false), [0, hz * 170.5]);
   assert.deepEqual(local.next(false), [0, hz * 45]);
+});
+
+test('coherent final usage wins over duration and small token corrections', async t => {
+  for(const [peak,final] of [[10,10],[341,340],[553,552],[20,16],[500,490]]){
+    const f=await fixture(t,{seconds:1,responses:[{peak,final}]});
+    const first=await f.recognize();
+    const receipt=await json(join(f.data,'jobs',first.attempts[0].l0Id,'cloud-receipt.json'));
+    assert.equal(receipt.state,'completed');
+    assert.equal(receipt.usage.duration,1);
+    assert.equal(receipt.usageDiagnostics.durationPeak,3);
+    if(peak!==final)assert.equal(receipt.usageDiagnostics.basis,'final-usage-estimate');
+    assert.equal(receipt.estimateNanoCny,100*800+final*2700);
+    assert.equal(f.usage().pendingRequests,0);
+    assert.equal(f.posts.length,1);
+  }
+});
+
+test('valid transcript with uncertain cost survives restart, reserves conservatively and advances', async t => {
+  for(const correction of [{peak:25000,final:10},{peak:13,missing:true}]){
+    const f=await fixture(t,{seconds:181,responses:[correction,'speech']});
+    const first=await f.recognize();
+    const receipt=await json(join(f.data,'jobs',first.attempts[0].l0Id,'cloud-receipt.json'));
+    assert.equal(receipt.state,'terminal-unpriced');
+    assert.equal(receipt.providerBilling,'unverified');
+    assert.equal(receipt.estimateNanoCny,undefined);
+    assert.equal(receipt.usage,undefined);
+    assert.equal(first.manifest.coverage,'complete');
+    assert.ok(first.manifest.entries.some(e=>e.text==='Testing.'));
+    assert.equal(f.usage().unverifiedCharges,1);
+    assert.equal(f.usage().reservedNanoCny,Math.max(dailyReserveNanoCny,100*800+correction.peak*2700));
+    assert.equal(f.usage().pendingRequests,0);
+    assert.equal(f.ready(),true);
+    await f.restart();
+    assert.equal((await f.history()).completed.length,2);
+    const next=await f.recognize();
+    assert.equal(next.manifest.coverage,'complete');
+    assert.deepEqual(f.posts.map(p=>p.samples),[180*hz,hz]);
+  }
+});
+
+test('closed billing review preserves the L0 receipt, remains idempotent and never authorizes a second POST', async t => {
+  const f=await fixture(t,{seconds:1,responses:[{peak:502,missing:true}]});
+  const first=await f.recognize();
+  const jobId=first.attempts[0].l0Id;
+  const before=await json(join(f.data,'jobs',jobId,'cloud-receipt.json'));
+  const status=inspectRecoveryState(f.root);
+  assert.equal(status.completedCharges.length,1);
+  assert.equal(status.completedCharges[0].reviewed,false);
+  assert.equal(status.pendingAttempts.length,0);
+  const opts={jobId,disposition:'billed-external',amountCny:'0.012345678',note:'synthetic bill',confirm:true};
+  assert.throws(()=>reconcileUnsettledJob(f.root,{...opts,confirm:false}),{code:'confirmation-required'});
+  await f.closeGateway();
+  assert.throws(()=>reconcileUnsettledJob(f.root,{...opts,amountCny:'-1'}));
+  const firstReview=reconcileUnsettledJob(f.root,opts);
+  assert.equal(firstReview.accountedNanoCny,12345678);
+  assert.equal(reconcileUnsettledJob(f.root,opts).ledgerAction,'already-verified');
+  assert.throws(()=>reconcileUnsettledJob(f.root,{...opts,amountCny:'0.03'}));
+  assert.equal(f.usage().reservedNanoCny,0);
+  assert.equal(f.usage().reconciledTodayNanoCny,12345678);
+  assert.deepEqual(await json(join(f.data,'jobs',jobId,'cloud-receipt.json')),before);
+  assert.equal(f.posts.length,1);
+});
+
+test('a completed unpriced request keeps its budget even though its content is available', async t => {
+  const f=await fixture(t,{seconds:1,responses:[{peak:900,missing:true}]});
+  await f.recognize();
+  await writeFile(f.releasePolicyPath,JSON.stringify({cloudDaily:{enabled:true,estimateCeilingNanoCny:dailyReserveNanoCny}}));
+  assert.equal(f.ready(),false);
+  assert.equal(f.usage().pendingRequests,0);
+  assert.equal(f.usage().reservedNanoCny,dailyReserveNanoCny);
+  await writeFile(f.releasePolicyPath,JSON.stringify({cloudDaily:{enabled:true,estimateCeilingNanoCny:dailyReserveNanoCny*2}}));
+  assert.equal(f.ready(),true);
+  assert.notEqual((await f.submit(0,hz)).status,200);
+  assert.equal(f.posts.length,1);
 });

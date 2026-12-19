@@ -25,7 +25,10 @@ export function failureNotice(task, context) {
   const id=task.id.slice(0,10);
   let text;
   if(phase==='media'){
-    const reason=/^media-(?:unexpected-http-200|range-identity-mismatch|body-incomplete|network-incomplete)$/.test(error??'')
+    const reason=error==='site-proxy-configuration-invalid' ? '代理端口未正确设置，请让安装助手核对知音配置文件中的代理端口并重启 DSH。' :
+      error==='network-private-address' ? '媒体地址解析到了保留网段。请让安装助手检查本机 DNS 或知音代理设置后重试。' :
+      error==='site-http-412' ? '站点在读取元数据时返回 HTTP 412，请核对网络分流和站点访问状态。' :
+      /^media-(?:unexpected-http-200|range-identity-mismatch|body-incomplete|network-incomplete)$/.test(error??'')
       ? '下载响应未通过完整性或身份检查。'
       : /^media-http-(?:401|403|412|418|429|451|567)$/.test(error??'') ? '来源拒绝或限制了访问。'
       : error==='site-metadata-dns-policy-denied' ? '域名解析命中保留/私有网段（如代理 TUN Fake-IP），已被 SSRF 防护拦截。'
@@ -33,10 +36,11 @@ export function failureNotice(task, context) {
       : '未能取得可用媒体。';
     text=`视频 ${id} 获取失败。${reason}尚未开始转写，${error==='media-http-429'?'请按来源提示等待。':'可检查网络/来源后再试。'}`;
   }else if(phase==='l0'){
+    if(context?.localRoute)return {phase,attempts,text:'本地转写暂停，未切换到云端。请关闭占用大量内存的程序并检查本地 ASR 安装，再重发同一链接。若仍失败，可明确要求用本地 ASR 重新处理。'};
     const pending=/settlement pending|requires reconciliation|awaits offline/i.test(error??'') ||
       context?.transcription?.state==='settlement-unknown';
     const notSent=/cloud-network-not-sent/i.test(error??'') || context?.transcription?.state==='network-not-sent';
-    const headline=pending
+    const headline=error?.includes('cloud-overlap-protected') ? '此段音频有待核实的云端记录。可指定本地转写，或确认费用后明确要求重新处理。' : pending
       ? `视频 ${id} 转写已暂停，需先核对结算。已取得媒体，请暂勿重复提交。`
       : notSent
         ? `视频 ${id} 转写已暂停（网络连接在建连前失败，确认未产生本片云端扣费）。已取得媒体，无需重新下载。`
@@ -104,7 +108,9 @@ export function admissionFailureText(plan) {
   const codes=[...new Set(failed.map(item=>item.code))];
   const messages=codes.map(code=>reasons[code]??(/^share-http-[0-9]{3}$/.test(code??'')?'来源拒绝或限制短链访问。':'未能确认该视频来源，请检查链接。'));
   const prefix=plan?.links?.length&&plan.route?.route!=='Blocked'?`有 ${failed.length} 条链接未受理，其余已确认链接继续按原任务处理。`:'视频请求未能受理；没有开始媒体下载、ASR 或报告生成。';
-  return prefix+' '+(messages.length?messages.join(' '):'当前处理路由不可用，请检查设置后重新提交。');
+  const hint=plan?.explicitLocal?'请先安装并验证本地 ASR，再重启 DSH。不会自动改用云端。':
+    '请打开知音设置，在本机配置百炼北京 API Key、工作空间和每日预算，或安装本地 ASR 后重启 DSH。不要把密钥发进聊天。';
+  return prefix+' '+(messages.length?messages.join(' '):hint);
 }
 
 export function missingRecoveryReferenceNotice({
@@ -205,6 +211,7 @@ export function createFailureNotices(ctx,db) {
     if(event)complete.run(event.seq,key,phase,attempts,row.message);
   };
   const send=({agent,task,context,live})=>publish({agent,key:task.id,notice:failureNotice(task,context),live});
+  send.operation=({agent,id,text,live})=>publish({agent,key:id,notice:{phase:'operation',attempts:1,text},live});
   send.admission=({agent,requestId,plan,live})=>publish({agent,key:createHash('sha256').update(JSON.stringify(['video-admission-notice/1',agent.id,requestId])).digest('hex'),notice:{phase:'admission',attempts:1,text:admissionFailureText(plan)},live});
   send.recoveryReference=({agent,key,text,live})=>publish({agent,key:createHash('sha256').update(JSON.stringify(['video-recovery-ref/1',agent.id,key])).digest('hex'),notice:{phase:'recovery-ref',attempts:1,text},live});
   return send;

@@ -10,6 +10,9 @@ export function parseOwnerVideoCommand(content) {
   const text = content[0].text.trim();
   const match = /^取消视频任务 ([0-9a-f]{64})$/iu.exec(text);
   if (match) return { type: cancelCommand, taskId: match[1].toLowerCase() };
+  // An explicit Beijing date prevents a delayed event from authorizing tomorrow.
+  const renewal=/^授权 (\d{4}-\d{2}-\d{2}) Cloud 继续视频任务 ([0-9a-f]{64})$/u.exec(content[0].text.trim());
+  if(renewal)return {type:'resume-video-task',taskId:renewal[2],renewDay:renewal[1]};
   const switchLocal = /^(?:请|帮我)?\s*(?:改用|切换(?:到|为)?)\s*本地(?:\s*ASR)?\s*(?:继续|完成)?(?:处理|分析|转写)?\s*(?:(?:刚才(?:的)?|上一个|这个|原来(?:的)?)\s*)?视频(?:任务)?(?:\s+([0-9a-f]{64}))?[。.!！]?$/iu.exec(text);
   if (switchLocal) return { type: 'switch-local-video-task', ...(switchLocal[1] && { taskId: switchLocal[1].toLowerCase() }) };
   const resume = /^(?:请|帮我)?\s*继续(?:处理|分析|转写)?\s*(?:(?:刚才(?:的)?|上一个|这个|原来(?:的)?)\s*)?视频(?:任务)?(?:\s+([0-9a-f]{64}))?[。.!！]?$/iu.exec(text);

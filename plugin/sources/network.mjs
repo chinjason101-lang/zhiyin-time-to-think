@@ -30,6 +30,9 @@ for (const [address, bits] of [
 ]) nonPublicV6.addSubnet(address, bits, 'ipv6');
 
 const resolvers = Object.freeze(['cloudflare-dns.com', 'one.one.one.one']);
+// Choose a fixed DoH resolver pair once per site in proxy mode; direct mode uses system DNS.
+const biliResolvers = Object.freeze(['dns.alidns.com', 'doh.pub']);
+const endpointsFor = site => site === 'bilibili' ? biliResolvers : resolvers;
 const local = '127.0.0.1';
 const compact = name => typeof name === 'string' ? name.toLowerCase().replace(/\.$/u, '') : '';
 
@@ -69,7 +72,9 @@ function connectionIssue(error, fallback) {
 }
 
 function connectProxy(port, target, signal) {
-  if (!resolvers.includes(target) && !isPublicAddress(target)) throw fail('network-private-address');
+  if (!resolvers.includes(target) && !biliResolvers.includes(target) && !isPublicAddress(target)) {
+    throw fail('network-private-address');
+  }
   return new Promise((resolve, reject) => {
     const authority = (isIPv6(target) ? `[${target}]` : target) + ':443';
     const req = httpRequest({
@@ -170,11 +175,14 @@ async function openHttps(connectSocket, target, url, signal, { method = 'GET', h
 }
 
 async function resolvePublicAOnce(port, host, resolver, signal) {
-  const url = new URL('https://' + resolver + '/dns-query');
+  const ali = resolver === 'dns.alidns.com';
+  const url = new URL(ali ? '/resolve' : '/dns-query', 'https://' + resolver);
   url.search = new URLSearchParams({ name: host, type: 'A' });
   const response = await openHttps((t, s) => connectProxy(port, t, s), resolver, url, signal, { headers: { Accept: 'application/dns-json' } });
   try {
-    if (response.statusCode !== 200 || !/^application\/dns-json(?:;|$)/u.test(response.headers['content-type'] ?? '')) {
+    const mime = response.headers['content-type']?.split(';', 1)[0].trim().toLowerCase();
+    const expectedMime = biliResolvers.includes(resolver) ? ['application/json', 'application/dns-json'] : ['application/dns-json'];
+    if (response.statusCode !== 200 || !expectedMime.includes(mime)) {
       throw fail('network-dns-response-invalid');
     }
     const chunks = [];
@@ -188,8 +196,11 @@ async function resolvePublicAOnce(port, host, resolver, signal) {
     let payload;
     try { payload = JSON.parse(Buffer.concat(chunks, bytes)); }
     catch { throw fail('network-dns-response-invalid'); }
-    if (payload.Status !== 0 || payload.TC !== false || payload.Question?.length !== 1 ||
-        compact(payload.Question[0].name) !== host || payload.Question[0].type !== 1 || !Array.isArray(payload.Answer)) {
+    // AliDNS echoes one Question object; standard DoH JSON endpoints return a one-element array.
+    const q = payload?.Question;
+    const question = ali ? q : Array.isArray(q) && q.length === 1 ? q[0] : undefined;
+    if (payload?.Status !== 0 || payload.TC !== false || !question || Array.isArray(question) ||
+        compact(question.name) !== host || question.type !== 1 || !Array.isArray(payload.Answer)) {
       throw fail('network-dns-no-public-answer');
     }
     const visited = new Set();
@@ -233,13 +244,14 @@ export async function resolvePublicDirect(host, signal, lookupFn = dnsLookup) {
   return addresses.find(isPublicIPv4) ?? addresses[0];
 }
 
-// Two TLS-verified endpoints from the same resolver. Fail over only on transport
+// Two fixed TLS-verified endpoints per site profile. Fail over only on transport
 // failure, never on rejected DNS data, private addresses, or a TLS trust error.
 const transientDnsErrors = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED', 'EAI_AGAIN', 'ENOTFOUND', 'ABORT_ERR']);
-export async function resolveDnsWithFallback({ host, signal, preferred = resolvers[0], resolveOnce, selected = () => {} }) {
+export async function resolveDnsWithFallback({ host, signal, site, preferred, resolveOnce, selected = () => {} }) {
   signal.throwIfAborted();
-  const first = resolvers.includes(preferred) ? preferred : resolvers[0];
-  const second = resolvers.find(name => name !== first);
+  const endpoints = endpointsFor(site);
+  const first = endpoints.includes(preferred) ? preferred : endpoints[0];
+  const second = endpoints.find(name => name !== first);
   const firstDeadline = AbortSignal.timeout(8000);
   try {
     const address = await resolveOnce(first, host, AbortSignal.any([signal, firstDeadline]));
@@ -258,7 +270,7 @@ export async function resolveDnsWithFallback({ host, signal, preferred = resolve
 }
 
 export function createSiteTransport({
-  mode, port, allowedHosts, signal, audit = () => {}, lookup = dnsLookup,
+  mode, port, site, allowedHosts, signal, audit = () => {}, lookup = dnsLookup,
 }) {
   const effectiveMode = mode ?? (Number.isInteger(port) ? 'proxy' : 'direct');
   if (effectiveMode === 'proxy' && (!Number.isInteger(port) || port < 1 || port > 65535)) {
@@ -271,7 +283,7 @@ export function createSiteTransport({
   const lifecycle = new AbortController();
   const scope = signal ? AbortSignal.any([signal, lifecycle.signal]) : lifecycle.signal;
   const pin = new Map();
-  let preferredResolver = resolvers[0];
+  let preferredResolver = endpointsFor(site)[0];
 
   function ip(host) {
     if (!allowedHosts.test(host)) throw fail('network-host-out-of-scope');
@@ -281,7 +293,7 @@ export function createSiteTransport({
       const deadlineScope = AbortSignal.any([scope, dnsDeadline]);
       const resolving = (effectiveMode === 'proxy'
         ? resolveDnsWithFallback({
-          host, signal: deadlineScope, preferred: preferredResolver,
+          host, site, signal: deadlineScope, preferred: preferredResolver,
           resolveOnce: (resolver, name, deadline) => resolvePublicAOnce(port, name, resolver, deadline),
           selected: (resolver, fallback) => { preferredResolver = resolver; audit({ stage: 'dns-resolved', host, resolver, fallback }); },
         })
@@ -292,7 +304,7 @@ export function createSiteTransport({
       ).catch(error => {
         scope.throwIfAborted();
         if (dnsDeadline.aborted) throw fail('network-dns-timeout');
-        if (error.code === 'EAI_AGAIN') throw fail('network-dns-temporary');
+        if (error?.code === 'EAI_AGAIN') throw fail('network-dns-temporary');
         throw error;
       });
       pin.set(host, resolving);
@@ -340,7 +352,7 @@ export function createSiteTransport({
       const host = /^([a-z0-9.-]+):443$/u.exec(req.url)?.[1];
       const auth = Buffer.from(req.headers['proxy-authorization'] ?? '');
       const authenticated = auth.length === expected.length && timingSafeEqual(auth, expected);
-      if (!host || !hosts.test(host) || !authenticated || head.length || ++requests > 24) {
+      if (!host || !hosts.test(host) || !authenticated || head.length || ++requests > (site === 'bilibili' ? 23 : 24)) {
         audit({ stage: stage + '-connect-denied' });
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
         return;

@@ -15,6 +15,7 @@ param(
     [switch]$Reconcile,
     [string]$JobId,
     [string]$Disposition = '',
+    [string]$AmountCny = '',
     [string]$Note = '',
     [switch]$ConfirmReconcile,
     [switch]$Json
@@ -47,6 +48,7 @@ if ($Status) { $forward['Status'] = $true }
 if ($Reconcile) { $forward['Reconcile'] = $true }
 if ($JobId) { $forward['JobId'] = $JobId }
 if ($Disposition) { $forward['Disposition'] = $Disposition }
+if ($AmountCny) { $forward['AmountCny'] = $AmountCny }
 if ($Note) { $forward['Note'] = $Note }
 if ($ConfirmReconcile) { $forward['ConfirmReconcile'] = $true }
 if ($Json) { $forward['Json'] = $true }

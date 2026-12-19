@@ -1,8 +1,8 @@
 // Copyright (c) 2026 chinjason101-lang
 // SPDX-License-Identifier: SUL-1.0
 
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { findInPath } from '../../host/runtime-config.mjs';
 
 function existing(p) {
@@ -22,4 +22,19 @@ export const pythonPath = existing(process.env.ZHIYIN_PYTHON_PATH) ?? findInPath
 export function windowsEnvironment() {
   const names = /^(systemroot|windir|comspec|path|pathext|systemdrive|programfiles(?:\(x86\))?|userprofile|appdata|localappdata|username|userdomain|temp|tmp|zhiyin_[a-z0-9_]+)$/i;
   return Object.fromEntries(Object.entries(process.env).filter(([key]) => names.test(key)));
+}
+
+// Windows venv's python.exe can be a redirector. Spawn the actual interpreter
+// so the PID used for the handshake, memory guard and shutdown is the worker.
+// The worker adds the configured venv's site-packages itself.
+export function workerInterpreter(python) {
+  if (!python || basename(dirname(python)).toLowerCase() !== 'scripts') return python;
+  const cfg = join(dirname(dirname(python)), 'pyvenv.cfg');
+  if (!existsSync(cfg)) return python;
+  const home = readFileSync(cfg, 'utf8').match(/^home[ \t]*=[ \t]*(.+)$/mi)?.[1].trim();
+  const exe = home && isAbsolute(home) && join(home, 'python.exe');
+  if (!exe || !statSync(exe, { throwIfNoEntry: false })?.isFile()) {
+    throw Error('Local ASR Python installation has moved. Repair the Python 3.12 environment.');
+  }
+  return exe;
 }

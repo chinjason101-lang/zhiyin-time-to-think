@@ -13,6 +13,20 @@ import { gatewayClient } from './gateway/runtime-client.mjs';
 
 export { openManifest };
 
+// New Local work uses the same private Gateway store as single-body Local.
+// Existing task bindings stay in their original store. Never relocate history.
+export async function localGatewayRoot(dataRoot,taskId) {
+  const name=sha256(taskId)+'.json';
+  const original=join(dataRoot,'audio','gateway'), local=join(dataRoot,'local-gateway');
+  const prior=await optional(join(original,'task-bindings',name));
+  const current=await optional(join(local,'task-bindings',name));
+  assert.ok(prior===undefined || current===undefined,'Conflicting Gateway evidence');
+  const record=prior===undefined ? current : prior;
+  if(record!==undefined)assert.ok(record?.binding?.owner?.taskId===taskId && record.binding.effective==='Local' &&
+    !record.binding.cloudGrant,'Cloud task cannot move to Local');
+  return prior!==undefined ? original : local;
+}
+
 async function optional(path) {
   return readFile(path, 'utf8').then(JSON.parse, error => { if (error.code !== 'ENOENT') throw error; });
 }
@@ -94,7 +108,7 @@ export function createAudioRuntime({ dataRoot, ffmpeg = ffmpegPath, ffprobe = ff
           'Only an explicitly authorized daily source may derive its Cloud range');
       }
       cloudGrant = {mode,...(sample!==undefined&&{sample}),ranges:fullSource===true?ranges:requestedGrant.ranges,
-        ...(mode === 'daily' && { windowId }), authorizationVersion, sourceKey, ownerSha256: sha256(JSON.stringify(owner)) };
+        ...(mode === 'daily' && { windowId, ...(input.redo===true&&{redo:true}) }), authorizationVersion, sourceKey, ownerSha256: sha256(JSON.stringify(owner)) };
     }
     const effectivePolicy = { owner, sourceKey, media, ranges, origin: selected.origin, effective,
       authorizationVersion, redo: input.redo === true,

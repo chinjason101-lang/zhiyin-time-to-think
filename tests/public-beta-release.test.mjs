@@ -12,6 +12,39 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { apply } from '../plugin/index.mjs';
+import { workerInterpreter } from '../plugin/audio/gateway/config.mjs';
+
+test('Windows venv redirects are resolved before enforcing the worker PID handshake',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'local-asr-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const base=join(dir,'解释器 home'),launcher=join(dir,'venv','Scripts','python.exe');
+  await mkdir(base);
+  await mkdir(join(dir,'venv','Scripts'),{recursive:true});
+  await writeFile(launcher,'fixture');
+  assert.equal(workerInterpreter(launcher),launcher);
+  await writeFile(join(dir,'venv','pyvenv.cfg'),'home = '+base+'\r\n');
+  assert.throws(()=>workerInterpreter(launcher),/moved/);
+  const python=join(base,'python.exe');
+  await writeFile(python,'fixture');
+  assert.equal(workerInterpreter(launcher),python);
+  assert.equal(workerInterpreter(python),python);
+});
+
+test('derived audio hashes describe the public sources and pinned runtime assets', async()=>{
+  const dir=resolve(import.meta.dirname,'../plugin/audio');
+  const frozen=JSON.parse(await readFile(join(dir,'frozen-sources.json')));
+  const {nativeFiles}=JSON.parse(await readFile(join(dir,'gateway/model-verification.json')));
+  for(const [file,stamp] of Object.entries(frozen)){
+    if(file.startsWith('gateway/native/')){
+      assert.equal(stamp.derivedSha256,nativeFiles[file.slice('gateway/native/'.length)],file);
+      continue;
+    }
+    const bytes=await readFile(join(dir,file));
+    const canonical=file.startsWith('licenses/CrispASR-')?
+      bytes.toString('utf8').replace(/\r?\n/g,'\r\n'):bytes.toString('utf8').replaceAll('\r\n','\n');
+    assert.equal(createHash('sha256').update(canonical).digest('hex'),stamp.derivedSha256,file);
+  }
+});
 import { approvedSpaces, createAuthority } from '../plugin/host/authority.mjs';
 import { probeLocalAsr, resolveRuntimeConfig } from '../plugin/host/runtime-config.mjs';
 import { videoQuestion } from '../plugin/host/visual-request.mjs';
@@ -136,7 +169,7 @@ function createMockHostCtx(workspaceDir, sessionId, workspaceId) {
   return { ctx, tools };
 }
 
-test('isolated host load succeeds in a clean DSH_HOME without OVK, proxy 7897, or GGUF, and degrades safely without pwsh', async t => {
+test('isolated host load succeeds in a clean DSH_HOME without private plugins, a proxy, or GGUF, and degrades safely without pwsh', async t => {
   const sandbox = await mkdtemp(join(tmpdir(), 'zhiyin-isolated-host-'));
   const dshHome = join(sandbox, 'dsh-root', 'dsh-home');
   const workspaceDir = join(sandbox, 'user-workspace');
@@ -292,6 +325,9 @@ test('runtime config defaults to direct mode, switches to optional proxy when co
   assert.equal(proxyCfg.network.proxyPort, 10809);
   assert.equal(proxyCfg.localAsr.mode, 'disabled');
   assert.equal(proxyCfg.localAsr.ready, false);
+
+  await writeFile(join(dir, 'config.json'), JSON.stringify({network:{mode:'proxy',proxyPort:'bad'}}));
+  assert.equal(resolveRuntimeConfig({dataRoot:dir,pluginRoot}).network.mode, 'invalid');
 
   const disabledProbe = probeLocalAsr({ enabled: false });
   assert.deepEqual(disabledProbe.missing, ['disabled-by-config']);
@@ -572,6 +608,15 @@ test('doctor.ps1 rejects stale runtime.json, Windows PID reuse, and version mism
   assert.equal(ok.runtimeStaleReason, null);
   assert.equal(ok.runtime.versionMatchesInstalled, true);
   assert.equal(ok.runtime.entryMatchesInstalled, true);
+  const live = { version:'1.0.0-beta.1', pid:process.pid, hostExe:process.execPath, entry:join(modDir,'index.mjs'),
+    registered:all9, startedAt:new Date().toISOString() };
+  for(const change of [{entry:undefined},{registered:all9.map(()=>all9[0])}]){
+    await writeFile(join(dataRoot,'runtime.json'),JSON.stringify({...live,...change}));
+    assert.equal((await runDoctor()).runtimeLoaded,false);
+  }
+  await writeFile(join(dataRoot,'runtime.json'),JSON.stringify(live));
+  await writeFile(join(modDir,'package.json'),'{}');
+  assert.equal((await runDoctor()).runtimeLoaded,false);
 });
 
 test('inventory allows Backend A uniform_estimate only with recorded alignment failure trace and rejects Backend C or forged receipts', async t => {

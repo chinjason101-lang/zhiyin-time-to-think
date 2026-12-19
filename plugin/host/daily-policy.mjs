@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { noWordsState } from '../audio/cloud/rejection.mjs';
+import { unpriced,chargeForHold,protectedAttempts } from '../audio/cloud/unpriced.mjs';
 
 export const dailyReserveNanoCny = 50_000_000;
 const beijingOffsetMs = 8 * 60 * 60 * 1000;
@@ -57,7 +58,9 @@ export function dailyEstimatedCost(attempts) {
   let total = 0;
   for (const { state, row } of attempts) {
     const entry = JSON.parse(row);
-    const cost = state === 'pending' ? entry.reservedNanoCny :
+    if (!['pending','completed','not-sent','rejected-http','incomplete-timestamps',noWordsState,unpriced].includes(state) ||
+        (entry.state!==undefined && entry.state!==state)) throw Error('Unknown or inconsistent Cloud attempt');
+    const cost = state===unpriced ? chargeForHold(entry) : state === 'pending' ? entry.reservedNanoCny :
       entry.estimateNanoCny ?? entry.reservedNanoCny;
     if (!Number.isSafeInteger(cost) || cost < 0 || !Number.isSafeInteger(total + cost)) {
       throw Error('Invalid daily Cloud ledger estimate');
@@ -86,6 +89,7 @@ export function dailyAdmissionState(dataRoot, cloud, { now = Date.now() } = {}) 
   const directory = join(dataRoot, 'audio', 'gateway');
   let estimate = 0;
   try {
+    if(existsSync(join(directory,'admission-blocked.json')))return 'pending';
     for (const mode of ['validation', 'daily']) {
       const path = join(directory, 'bailian-' + mode + '.sqlite');
       if (!existsSync(path)) continue;
@@ -123,13 +127,23 @@ export function dailyCloudUsage(dataRoot, { now = Date.now() } = {}) {
         const settled = db.prepare(`SELECT state,row FROM attempts WHERE quota=? AND state IN
           ('completed','rejected-http','incomplete-timestamps',?)`).all(current.id, noWordsState);
         const pending = db.prepare("SELECT state,row FROM attempts WHERE state='pending'").all();
+        const protectedRows=protectedAttempts(db,directory);
+        const currentHolds=protectedRows.filter(a=>a.quotaId===current.id);
+        const open=protectedRows.filter(a=>!a.reconciliation);
+        if(protectedRows.length){
+          usage.unverifiedCharges=open.length;
+          usage.unverifiedToday=currentHolds.filter(a=>!a.reconciliation).length;
+          usage.unverifiedTodayReserveNanoCny=currentHolds.filter(a=>!a.reconciliation).reduce((n,a)=>n+chargeForHold(a),0);
+          usage.reconciledTodayNanoCny=currentHolds.filter(a=>a.reconciliation).reduce((n,a)=>n+chargeForHold(a),0);
+        }
         let samples = 0;
         for (const { row } of settled) {
           const { from, to } = JSON.parse(row);
           if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || to <= from) throw Error('Invalid daily audio extent');
           samples += to - from;
         }
-        usage.requests = settled.length;
+        usage.requests = settled.length+currentHolds.length;
+        samples+=currentHolds.reduce((sum,a)=>sum+a.to-a.from,0);
         usage.seconds = samples / 16000;
         const noWords = settled.filter(row => row.state === noWordsState);
         usage.settledEstimateNanoCny = dailyEstimatedCost(settled.filter(row => row.state !== noWordsState));
@@ -138,7 +152,7 @@ export function dailyCloudUsage(dataRoot, { now = Date.now() } = {}) {
           usage.terminalUnpricedReserveNanoCny = dailyEstimatedCost(noWords);
         }
         usage.pendingRequests = pending.length;
-        usage.reservedNanoCny = dailyEstimatedCost(pending);
+        usage.reservedNanoCny = dailyEstimatedCost(pending)+(usage.unverifiedTodayReserveNanoCny??0);
         const reconciled = readReconciledSummary(db, current.id);
         if (reconciled.count) {
           usage.reconciledRequests = reconciled.count;

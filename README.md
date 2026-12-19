@@ -24,6 +24,16 @@
 
 ---
 
+## Install from this page
+
+**[中文新手指南](docs/FIRST_RUN.zh-CN.md)** · [Agent instructions](AGENTS.md) · [Manual setup and repair](docs/QUICKSTART.md)
+
+Open an ordinary workspace in DSH NEXT Desktop on Windows x64. Send this to an agent that can run local commands.
+
+> Please install Zhiyin from https://github.com/chinjason101-lang/zhiyin-time-to-think. Follow the repository’s AGENTS.md, check this instance, install the published version, and open the local settings panel.
+
+Choose Cloud ASR with your Beijing workspace, a dedicated API key and a daily budget, or install [Local ASR](docs/LOCAL_ASR.md). Never send keys to chat. After setup, send a short public video link and check for an analysis in the conversation.
+
 ## Why Zhiyin?
 
 Most video-AI workflows sample screenshots densely across an entire video before locating key segments, which increases multimodal token usage and can still miss spoken details.
@@ -47,7 +57,7 @@ Most video-AI workflows sample screenshots densely across an entire video before
 | **Default ASR Mode** | **Cloud ASR by default** — ready to use once the user configures valid credentials and a daily budget (currently supported & recommended provider: **Alibaba Cloud Bailian Beijing**; not vendor-locked in product positioning) |
 | **Optional Offline ASR** | **Local CrispASR + FireRedASR2-AED FP32 + FireRedVAD** (optional add-on; requires ~9 GiB free physical RAM and user-fetched Apache-2.0 weights) |
 | **Supported Sources** | Authorized local media (`<= 1 GiB`), **Bilibili**, **YouTube** (**anonymous access by default**, no cookie required; optional advanced per-site Netscape cookie import, never auto-reads browser cookies). *Douyin is disabled by default (experimental).* |
-| **Network** | Direct HTTPS by default (no port `7897` proxy required); optional loopback HTTP CONNECT proxy configurable |
+| **Network** | Direct HTTPS by default (no proxy required); optional loopback HTTP CONNECT proxy configurable |
 | **Mobile AA / Remote Bridge** | **Experimental / host-hash-pinned**; gracefully degrades when host bridge differs (end-to-end real mobile acceptance is deferred and **not** claimed as verified) |
 
 ---

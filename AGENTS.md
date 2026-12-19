@@ -9,6 +9,16 @@
 
 ---
 
+## Start here when the user sends only the project URL
+
+1. Determine whether they want an installation or information. For installation, use this repository’s **full tagged source** for the checks below. The repository root, source ZIP and Local ASR ZIP each serve a different purpose. Only the `plugin/` subdirectory is a DSH bundle.
+2. Follow Steps 1–3 below. After the tag exists and the target Desktop instance is confirmed, pass this exact **single string** to DSH’s `install_bundle` tool. Keep the ampersand inside the string.
+
+   `github:chinjason101-lang/zhiyin-time-to-think#v1.0.0-beta.1&path:plugin`
+
+   If the host cannot fetch that subdirectory, use the verified local `<repo>\plugin` or the external script route below. Stop on an absent tag and explain the release state. Do not substitute main or install twice.
+3. Verify the active process, version, entry and nine tool names after restart. Open local settings for the user. Guide them through [first use](docs/FIRST_RUN.zh-CN.md) in their language. A local key save cannot verify the account. Only with consent for the chosen service and cost, send a short spoken video, check that the report arrives in the same chat, restart, then verify reuse. Report which steps actually succeeded.
+
 ## 1. Three Separate Prerequisites — Verify Before Acting
 
 Not every AI client can install or run Zhiyin. Explicitly verify all three conditions before starting:
@@ -39,7 +49,7 @@ Pause and obtain explicit user approval before:
 3. Choosing among **multiple detected `DSH_HOME` directories** (`dshHomeAmbiguous == true`).
 4. Upgrading a confirmed older Beta install, repairing an unhealthy same-version Beta install (`-ForceSameVersion`), or migrating from an internal `1.0.0-rc.*` build (`-AllowRcMigration`).
 5. Applying `plugin/cordis.patch.yml` when the user already uses `dsh-video-storyboard` (inform them beforehand that Zhiyin's bundle patch requests disabling an earlier `dsh-video-storyboard` entry to prevent tool collisions).
-6. Downloading optional Local ASR binaries/weights (~12 GB total disk footprint).
+6. Downloading optional Local ASR binaries/weights (at least 15 GB total disk footprint).
 
 ---
 
@@ -48,7 +58,7 @@ Pause and obtain explicit user approval before:
 | Mode | Status & Scope | Prerequisites | Default? |
 | :--- | :--- | :--- | :--- |
 | **Cloud ASR** | Default transcription mode; ready to use once the user configures valid credentials and a daily budget. Currently verified & recommended provider: **Alibaba Cloud Bailian (Beijing)** (`qwen-audio-3.1-asr-flash`); not vendor-locked long-term. | Windows x64, DSH NEXT Desktop (`2.0.24-next` verified, initialized via first launch), `Node.js` supporting `import('node:sqlite')` without extra flags (Node 22 series: `>= 22.13` recommended; rely on `tools.node.sqliteSupported` probe), `FFmpeg` / `FFprobe`, `yt-dlp`, `PowerShell 7` (`pwsh.exe` for DPAPI credentials & settings GUI; missing `pwsh.exe` degrades safely without crashing), plus user's own API Key & daily budget entered locally in the GUI. (`Git` is only needed if you use `git clone`.) | **Yes (Default)** |
-| **Optional Local Offline ASR** | Independent add-on (`CrispASR` + `FireRedASR2-AED` FP32 GGUF + `FireRedVAD`). Audio stays local during ASR; final report LLM still depends on the chat model selected in DSH NEXT. | All base tools plus **`>= 9 GiB` free physical RAM**, **~12 GB free disk**, **Python 3.12 (64-bit)**, **Git**, optional Release binary archive, and user-fetched Apache-2.0 model weights. | **No — install only if explicitly requested** |
+| **Optional Local Offline ASR** | Independent add-on (`CrispASR` + `FireRedASR2-AED` FP32 GGUF + `FireRedVAD`). Audio stays local during ASR; final report LLM still depends on the chat model selected in DSH NEXT. | All base tools plus **`>= 9 GiB` free physical RAM**, **at least 15 GB free disk**, **Python 3.12 (64-bit)**, **Git**, optional Release binary archive, and user-fetched Apache-2.0 model weights. | **No — install only if explicitly requested** |
 
 Supported media sources in `v1.0.0-beta.1`: authorized local media (`<= 1 GiB`), **Bilibili**, and **YouTube** (anonymous access by default; no cookie needed). **Douyin is disabled by default (experimental)**. Mobile AA / Remote bridge is **experimental / host-hash-pinned** and not claimed as end-to-end mobile-verified.
 
@@ -113,7 +123,7 @@ Evaluate the JSON fields strictly in this priority order (note: `dshHome` is the
 ### Step 3: Obtain Explicit User Authorization (& Pre-Load Config When Needed)
 Present a concise summary of Step 2 findings: target `DSH_HOME`, DSH version, OS architecture, existing plugin state, missing tools, chosen installation route, and notice that `plugin/cordis.patch.yml` disables an earlier `dsh-video-storyboard` entry if present to avoid tool collisions. Wait for explicit user approval.
 
-- **Config Timing Rule**: Because Zhiyin reads `bins`, `network` (optional loopback proxy), and `localAsr` paths from `<DSH_HOME>\video-v2\config.json` when the plugin loads, first ensure the host data directory is initialized, then write any needed `bins` or loopback `network` proxy config **before** loading Zhiyin for the first time (use separate minimal JSON blocks—never add `"proxyPort": 7897` unless the user actually needs a local loopback proxy):
+- **Config Timing Rule**: Because Zhiyin reads `bins`, `network` (optional loopback proxy), and `localAsr` paths from `<DSH_HOME>\video-v2\config.json` when the plugin loads, first ensure the host data directory is initialized, then write any needed `bins` or loopback `network` proxy config **before** loading Zhiyin for the first time (use separate minimal JSON blocks—never add `"proxyPort": 8080` unless the user actually needs a local loopback proxy):
   - **Portable `bins` only** (no proxy enabled):
     ```json
     {
@@ -123,12 +133,12 @@ Present a concise summary of Step 2 findings: target `DSH_HOME`, DSH version, OS
       }
     }
     ```
-  - **Optional loopback proxy only** (only for restricted networks or TUN/Fake-IP `198.18.0.0/15`):
+  - **Optional loopback proxy only** (8080 is illustrative, replace it with the user’s own port. Only for restricted networks or TUN/Fake-IP `198.18.0.0/15`):
     ```json
     {
       "network": {
         "mode": "proxy",
-        "proxyPort": 7897
+        "proxyPort": 8080
       }
     }
     ```
@@ -184,7 +194,7 @@ Report installation complete **only when ALL checks pass** (do not rely on `pers
    5. Click **Copy Request / 复制请求** and paste the full generated request back into **the same selected chat session** (grants are single-session bound and not reusable across arbitrary chats; if the user forgot to check Cloud ASR authorization when no Local ASR is installed, re-authorize and regenerate the request).
 
 ### Step 7: Optional Local Offline ASR (Only If User Explicitly Requests It)
-Default Cloud ASR requires **no** prebuilt binaries. Only if the user explicitly wants offline local ASR and confirms **`>= 9 GiB` free physical RAM**, **~12 GB free disk**, **Python 3.12 (64-bit)**, and **Git**, choose one of two mutually exclusive paths (`setup-local-asr.ps1` verifies runnable 64-bit Python 3.12—refusing WindowsApps Store aliases or wrong versions and prompting for `-PythonPath`—and pins `CrispStrobe/CrispASR` commit `fc2547e8609ba66b533eb7bf4aaa2a4f90dd795f` using `git status --porcelain --untracked-files=all` and `git checkout --no-overwrite-ignore --detach` without cleaning user files, editing Git config, or modifying explicit `-CrispAsrDir`; see [`docs/LOCAL_ASR.md`](./docs/LOCAL_ASR.md)):
+Default Cloud ASR requires **no** prebuilt binaries. Only if the user explicitly wants offline local ASR and confirms **`>= 9 GiB` free physical RAM**, **at least 15 GB free disk**, **Python 3.12 (64-bit)**, and **Git**, choose one of two mutually exclusive paths (`setup-local-asr.ps1` verifies runnable 64-bit Python 3.12—refusing WindowsApps Store aliases or wrong versions and prompting for `-PythonPath`—and pins `CrispStrobe/CrispASR` commit `fc2547e8609ba66b533eb7bf4aaa2a4f90dd795f` using `git status --porcelain --untracked-files=all` and `git checkout --no-overwrite-ignore --detach` without cleaning user files, editing Git config, or modifying explicit `-CrispAsrDir`; see [`docs/LOCAL_ASR.md`](./docs/LOCAL_ASR.md)):
 
 - **Path A — User already downloaded & verified `zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip`** (from the official GitHub Release once published):
   1. Verify the local ZIP SHA-256 against `SHA256SUMS.txt` before extraction:
@@ -206,7 +216,7 @@ Default Cloud ASR requires **no** prebuilt binaries. Only if the user explicitly
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -DshHome "<chosen>" -VerifyOnly
   ```
-  Confirm `"ready": true` and **every** entry returned in `checks` is `true` (exit code `0`). Note the distinction: installation verifies full SHA-256 hashes of binaries, checkpoints, and the converted GGUF (for self-provided `-NativeZip`, verify the whole ZIP against `SHA256SUMS.txt` first); `doctor.ps1` `localAsrOptional` checks only file presence and GGUF size; `-VerifyOnly` re-hashes the 4 native binaries, checks GGUF byte size, and checks presence of VAD/tokenizer/source/venv (it does not re-hash the 4.73 GB GGUF or run inference); live host recognition requires `runtime.localAsrReady == true`; actual inference success requires running a real Local ASR task.
+  Confirm `ready == true` and all checks pass. The offline check hashes the four native binaries, both model snapshots (including tokenizer and normalization data) and the full GGUF. It checks the source layout and imports the pinned CPU packages. Allow time for disk reads. It performs no inference. Verify actual recognition in the running host.
 - **Activate & Confirm in Live Host**: Because Local ASR paths are read at plugin load time, ask the user to **restart DSH NEXT Desktop**, re-run `scripts/doctor.ps1 -DshHome "<chosen>" -Json`, and confirm `runtime.localAsrReady == true`. When both Cloud and Local ASR are ready, ordinary prompts default to Cloud ASR—users can explicitly request Local ASR (e.g., *"使用本地 ASR 总结这个视频：<link>"* / *"Summarize this video using Local ASR: <link>"*).
 
 ---

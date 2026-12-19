@@ -7,6 +7,14 @@ This guide walks you through installing and configuring **Zhiyin · Time to Thin
 
 ---
 
+## 从项目地址开始
+
+[普通用户先看这三步](FIRST_RUN.zh-CN.md) · [供 DSH 安装助手读取的完整流程](../AGENTS.md)
+
+首次加载后，别把 9 个工具当成视频处理成功。请在本机设置中选好转写方式，试一条能匿名播放的短视频，再检查报告是否回到当前对话。
+
+**Native bundle, after publication** — `github:chinjason101-lang/zhiyin-time-to-think#v1.0.0-beta.1&path:plugin`. Use the full source for diagnosis. Pass only the plugin directory to the bundle installer.
+
 ## Step 1: Install Prerequisites
 
 | Dependency | Purpose | Install Command (Windows) |
@@ -99,7 +107,7 @@ Confirm **Live Host Load** prints `VERIFIED (v1.0.0-beta.1, 9/9 tools, ...)`. `d
 > **Distinguish five readiness levels**:
 > 1. **Persistent registration** (`persistence.entryReady`, `persistence.registeredInBundles`, `installedVersion`, `installedSpec`; `registeredInLockfile` applies only to `method=dsh-plugin-cli`, not `transactional-fallback`).
 > 2. **Component files detected** (`doctor.ps1` `localAsrOptional` checks only file presence and GGUF byte length—not full GGUF hash or live runtime).
-> 3. **Offline `-VerifyOnly` check** (`setup-local-asr.ps1 -VerifyOnly` re-hashes the 4 native binaries, checks GGUF byte length, and checks presence of VAD/tokenizer/source/venv; it does not re-hash the 4.73 GB GGUF or run inference).
+> 3. **Offline `-VerifyOnly` check**. The offline check hashes the four native binaries, both model snapshots (including tokenizer and normalization data) and the full GGUF. It checks the source layout and imports the pinned CPU packages. Allow time for disk reads. It performs no inference.
 > 4. **Live host load** (`doctor.ps1 -Json` `runtimeLoaded == true`, matching version/entry/9 tools, and for Local ASR `runtime.localAsrReady == true`).
 > 5. **Actual inference success** (requires running a real transcription task).
 
@@ -140,7 +148,7 @@ powershell -ExecutionPolicy Bypass -File scripts/open-settings.ps1
 
 > **When Changes Take Effect / 配置生效时机**: `bins`, `network` (optional proxy), and `localAsr` settings in `<DSH_HOME>\video-v2\config.json` are read when the plugin loads. After initializing DSH NEXT's data directory once, write any needed `config.json` settings **before** loading Zhiyin for the first time; if you edit `config.json` while DSH NEXT is already running, **restart DSH NEXT Desktop** and run `scripts/doctor.ps1 -Json` to confirm `runtime.networkMode`, `runtime.localAsrReady`, and tool paths took effect. (Cloud ASR credentials and daily budget are read dynamically and do not require a restart.)
 
-Use only the block you actually need (do **not** copy `"proxyPort": 7897` unless you really need a local loopback proxy):
+Port 8080 is an example. Use the actual port of your own loopback HTTP CONNECT proxy. Use only the block you actually need (do **not** copy `"proxyPort": 8080` unless you really need a local loopback proxy):
 
 ### Example A — Portable Tool Paths Only (`bins`, Direct HTTPS Preserved)
 ```json
@@ -158,7 +166,7 @@ Use only the block you actually need (do **not** copy `"proxyPort": 7897` unless
 {
   "network": {
     "mode": "proxy",
-    "proxyPort": 7897
+    "proxyPort": 8080
   }
 }
 ```
@@ -187,3 +195,7 @@ Use only the block you actually need (do **not** copy `"proxyPort": 7897` unless
 *(Douyin is disabled by default in `v1.0.0-beta.1`.)*
 
 Want offline local transcription too? Continue to [`docs/LOCAL_ASR.md`](./LOCAL_ASR.md).
+
+## Upgrade and repair / 升级与同版修复
+
+先运行 `scripts/doctor.ps1 -Json` 确认实例和版本。健康的同版本无需重装。完全退出目标 DSH 后，在完整源码根目录使用 `scripts/upgrade.ps1` 升级较早 Beta。已确认同版文件损坏时用 `scripts/upgrade.ps1 -ForceSameVersion`。有多个实例时加 `-DshHome "<chosen>"`。不要用卸载清数据的方式修复。若输出恢复未确认，保留现场并按[部署恢复](#transaction-recovery)核对。重启后检查版本、工具和一次真实视频报告。

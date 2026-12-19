@@ -42,7 +42,9 @@ class NativeProcess:
             limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             if not kernel.SetInformationJobObject(self.job, 9, ct.byref(limits), ct.sizeof(limits)):
                 raise ct.WinError(ct.get_last_error())
-            self.child = subprocess.Popen([exe, model], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            # Windows supplies the working directory as UTF-16. Only the fixed
+            # ASCII model filename crosses the native argv boundary.
+            self.child = subprocess.Popen([exe, model.name], cwd=model.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                           creationflags=subprocess.CREATE_NO_WINDOW)
             if not kernel.AssignProcessToJobObject(self.job, int(self.child._handle)):
                 raise ct.WinError(ct.get_last_error())

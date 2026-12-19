@@ -15,7 +15,7 @@ const str = { type: 'string' };
 const number = { type: 'number' };
 const integer = { type: 'integer' };
 const boolean = { type: 'boolean' };
-const input = { ...str, required: true, description: 'video_status 返回的任务 ID，或在本会话唯一匹配已登记任务的视频链接。' };
+const input = { ...str, required: true, description: 'video_status 返回的任务或分析 ID，或本人已授权的视频链接。' };
 const requiredPhase = Object.freeze({video_report:'result',video_locate:'l0',video_subtitles:'l0'});
 const windowFields = {
   from: { ...number, description: '原轴起点（秒）。' },
@@ -65,8 +65,8 @@ async function probeLocalStreams(source, ffprobe, signal) {
 }
 
 const help = Object.freeze({
-  order: '当前会话的新用户消息可登记任务。历史链接须由用户用新消息提交。先看一次 video_status，登记或取数中就等待，任务已失败就说明已记录原因。读取任务不会重新取数。没有任务时停止调用 probe 等任务工具。',
-  links: '支持 B 站单视频、含明确 BV 号的稍后再看和列表链接、b23.tv / bili2233.cn 短分享链接及已放行的 YouTube 来源。工具只读本会话既有任务，抖音日常入口仍关闭。',
+  order: '用户可以在当前对话按链接、BV 号或完整任务 ID 查找本人授权的视频。入口自动登记或复用。以 video_status 的目标、operations 和 history 为准，不把其他视频或网页摘要当成本次原始材料。授权跨日请按状态提示确认。确认新问题后在当前对话交付独立分析。',
+  links: '支持 B 站单视频、含明确 BV 号的稍后再看和列表链接、b23.tv / bili2233.cn 短分享链接及已放行的 YouTube 来源。无须为了原对话的任务另发标准链接。',
   asr: '目标默认 Cloud；明确要求本地 ASR 不自动转 Cloud。实时发布及准入状态以本工具返回的 capabilities 为准；源、权限、字幕、L0、预算等仍决定实际任务路由。不要根据旧上下文断言只支持本地。',
   media: 'audioOnly 只说明当前资产是音轨。获准的新任务可按需补取独立画轨或局部视频，未核验前不能判断画面。本地文件同样可能需要字幕或转写。',
   strategy: 'Storyboard 默认 auto，按画面可读性和图数选 compact、standard 或 full；native 保留原档，skim 和 brief 适合快速扫看。Zoom 可用 cellId，或指定原轴 from/to。',
@@ -286,7 +286,8 @@ export function installVideoTools(ctx, { owned, allow, readSource, visualFor, bi
     if (key) return { text: help[key] };
     return { text: [help.order,help.links,help.media,help.cuts,help.text,help.asr,...(listCapabilities?[JSON.stringify(await listCapabilities(exec?.agent))]:[])].join('\n') };
   });
-  register('video_status', '查看本会话任务的登记、处理或失败状态。读取不会再次下载。', {
+  register('video_status', '查看视频任务状态或查找本人授权的公开历史视频。读取不会再次下载。', {
+    input: { ...str, description: '可选，用户指定的视频链接、BV 号或完整任务 ID。' },
     taskId: { ...str, description: '可选：用户已明确指定的 64 位任务 ID；不传则查看本会话全部任务状态。' },
   }, async (args, exec) => {
     const state=turnState(exec);
@@ -298,7 +299,7 @@ export function installVideoTools(ctx, { owned, allow, readSource, visualFor, bi
       state.checkedStatus=true;
     }
     const requestedTaskId=typeof args?.taskId==='string'&&args.taskId.trim()?args.taskId.trim():undefined;
-    return {text:JSON.stringify(await listStatus(exec.agent,requestedTaskId?{taskId:requestedTaskId}:undefined))};
+    return {text:JSON.stringify(await listStatus(exec.agent,requestedTaskId?{taskId:requestedTaskId}:args?.input?{input:args.input}:undefined))};
   });
 
   taskTool('video_prefetch', '回读当前任务的准备阶段和交付状态。', { input }, async ({ task }) => ({

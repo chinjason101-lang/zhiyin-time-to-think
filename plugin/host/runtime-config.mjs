@@ -183,7 +183,7 @@ export function resolveRuntimeConfig({ dataRoot, pluginRoot, config = {} } = {})
     (existingFile(process.env.ZHIYIN_PWSH_PATH) ?? existingFile(bins.pwsh) ??
       findInPath('pwsh.exe', [...windowsCommonDirs('pwsh'), ...dshPortablePwshDirs(dataRoot)]));
   const node = existingFile(config.nodePath) ?? existingFile(process.env.ZHIYIN_NODE_PATH) ??
-    existingFile(bins.node) ?? findInPath('node.exe') ?? (existingFile(process.execPath) && /node\.exe$/i.test(process.execPath) ? process.execPath : undefined);
+    existingFile(bins.node) ?? findInPath('node.exe', [join(process.env.ProgramFiles || 'C:\\Program Files','nodejs'), ...dshPortableRuntimeDirs(dataRoot,/^node/i)]) ?? (existingFile(process.execPath) && /node\.exe$/i.test(process.execPath) ? process.execPath : undefined);
   const powershell = existingFile(config.powershellPath) ??
     existingFile(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')) ??
     'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
@@ -235,7 +235,7 @@ export function resolveRuntimeConfig({ dataRoot, pluginRoot, config = {} } = {})
 
   return Object.freeze({
     bins: Object.freeze({ ffmpeg, ffprobe, ytDlp, pwsh, node, powershell, python }),
-    network: Object.freeze({ mode: networkMode === 'proxy' && proxyPort ? 'proxy' : 'direct', proxyPort }),
+    network: Object.freeze({ mode: networkMode === 'direct' ? 'direct' : networkMode === 'proxy' && proxyPort ? 'proxy' : 'invalid', proxyPort }),
     localAsr,
     localAsrRoot,
     enabledSites: Object.freeze([...enabledSites]),
@@ -253,10 +253,10 @@ export function probeLocalAsr({
   const missing = [];
   if (!existingFile(python)) missing.push('python');
   if (!existingDir(venvSitePackages)) missing.push('python-venv');
-  if (!existingDir(fireredSourceDir)) missing.push('fireredasr2s-source');
-  if (!existingDir(fireredAedDir) || !existingFile(join(fireredAedDir, 'dict.txt')) ||
+  if (!existingDir(fireredSourceDir) || !existingFile(join(fireredSourceDir, 'fireredasr2s', 'fireredasr2', 'asr.py'))) missing.push('fireredasr2s-source');
+  if (!existingDir(fireredAedDir) || !existingFile(join(fireredAedDir, 'dict.txt')) || !existingFile(join(fireredAedDir, 'cmvn.ark')) ||
       !existingFile(join(fireredAedDir, 'train_bpe1000.model'))) missing.push('firered-tokenizer');
-  if (!existingDir(fireredVadDir) || !existingFile(join(fireredVadDir, 'model.pth.tar'))) missing.push('firered-vad');
+  if (!existingDir(fireredVadDir) || !existingFile(join(fireredVadDir, 'model.pth.tar')) || !existingFile(join(fireredVadDir, 'cmvn.ark'))) missing.push('firered-vad');
   const hasNative = Boolean(nativeDir && nativeRuntimeFiles.every(file => existingFile(join(nativeDir, file))));
   let hasGguf = false;
   if (existingFile(gguf)) {

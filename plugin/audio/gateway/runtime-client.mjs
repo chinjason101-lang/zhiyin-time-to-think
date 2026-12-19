@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { freemem } from 'node:os';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -105,7 +106,9 @@ export function gatewayClient({ data, node, powershell, gguf, python, localAsr, 
     async run(binding, { authorize, signal, effective, allowLocalFallback, managedMixed, language, onEvent }, process) {
       await authorize();
       const service = await connect();
-      let backend = effective === 'Cloud' ? 'DashScope' : 'C';
+      // The selected backend still has to pass the service's own resource guard.
+      const preferA=effective==='Local'&&allowLocalFallback&&freemem()<defaults.requiredPhysicalGiB*1024**3;
+      let backend = effective === 'Cloud' ? 'DashScope' : preferA ? 'A' : 'C';
       let lease, keeper, failure, outcome;
       let dispatchedCloud = false;
       const owner = binding.owner;
@@ -173,6 +176,7 @@ export function gatewayClient({ data, node, powershell, gguf, python, localAsr, 
           const settled = [...state.completed,...state.settledGaps].find(row =>
             row.from === piece.from && row.to === piece.to && row.hash === piece.hash);
           if (!settled || piece.signal.aborted) throw error;
+
           onEvent('asr-settlement-recovered', { from: piece.from, to: piece.to, jobId: settled.receipt });
           return settled.receipt;
         }
@@ -192,11 +196,15 @@ export function gatewayClient({ data, node, powershell, gguf, python, localAsr, 
           const recovered = [...after.completed,...after.settledGaps].find(row=>row.receipt===body.l0_id &&
             row.from===piece.from && row.to===piece.to && row.hash===piece.hash);
           if (recovered) {
+
             onEvent('asr-settlement-recovered',{from:piece.from,to:piece.to,jobId:recovered.receipt});
             return recovered.receipt;
           }
         }
         const rejected = after.attempts.find(row => row.l0Id === body.l0_id);
+        if (backend==='DashScope' && rejected?.status==='failed' &&
+            (await json(join(data,'jobs',rejected.l0Id,'result.json'))).code==='cloud-overlap-protected')
+          throw Object.assign(Error('Prior Cloud request protected'),{code:'cloud-overlap-protected'});
         assert.ok(rejected && rejected.status !== 'completed' && rejected.startSample === piece.from &&
           rejected.endSample === piece.to && rejected.uploadSha256 === sha256(piece.wav), 'Gateway rejected an unverified slice');
         if (response.status === 503 && backend === 'C' && allowLocalFallback && fallback && after.spent < defaults.maxJobsPerTask) {
@@ -227,10 +235,11 @@ export function gatewayClient({ data, node, powershell, gguf, python, localAsr, 
       try {
         await release(signal.aborted ? 'cancelled' : failure ? 'client-disconnected' : 'done');
         await quiet(service);
-        await history();
       } catch (error) { block(error); }
+      // After the lease drains, inventory failures belong to this task.
+      // An unresolved dispatch still holds its ledger reservation.
+      await history();
       if (failure) {
-        if (failure instanceof SettlementPending) block(failure);
         if (dispatchedCloud) onEvent('cloud-result-unavailable', {});
         throw failure;
       }

@@ -2,11 +2,15 @@
 
 Local ASR (`CrispASR` + `FireRedASR2-AED` FP32 GGUF + `FireRedVAD`) is **100% optional**. Skip this guide if Cloud-only mode (Alibaba Cloud Bailian) meets your needs.
 
+## 给首次安装者
+
+请让 DSH 助手检查可用内存和磁盘，再下载本地组件。正式发布后可从完整仓库运行下方 `-All` 流程。若已有原生 ZIP，请带上 `-NativeZip`。无需百炼 Key。看到 `ready: true` 后重启 DSH，发送“本地 ASR 分析”加一条有人说话的短视频链接。若检查失败，先修复列出的组件，勿删旧模型或降低内存门槛。
+
 ## Hardware & Software Requirements
 
 - **OS**: Windows x64
-- **Free Physical RAM**: **>= 9 GiB** available during inference (`requiredPhysicalGiB: 9` in `plugin/audio/gateway/config.json`)
-- **Disk Space**: ~12 GB free (4.73 GB PyTorch checkpoint + 4.73 GB FP32 GGUF + Python venv)
+- **Free Physical RAM**: **>= 9 GiB** recommended for the native engine. The alternative CPU backend requires at least 8 GiB when enabled. Both have independent commit and runtime pressure checks (`requiredPhysicalGiB: 9` in `plugin/audio/gateway/config.json`)
+- **Disk Space**: allow 15 GB or more free, plus download cache and temporary space (4.73 GB PyTorch checkpoint + 4.73 GB FP32 GGUF + Python venv)
 - **Tools**: **Python 3.12 (64-bit)** (`winget install Python.Python.3.12`) and **Git** (`winget install Git.Git`). `scripts/setup-local-asr.ps1` verifies that the selected Python interpreter is runnable and strictly 64-bit Python 3.12. If you have multiple Python versions, portable installs, or hit the WindowsApps Store alias, pass `-PythonPath "<path-to-python312-x64>\python.exe"` explicitly.
 - **Windows Path Length (`MAX_PATH`, 260 chars)**: On Windows systems where long paths (`LongPathsEnabled`) are not enabled, installing `torch==2.10.0` into `<DSH_HOME>\video-v2\local-asr\venv\` unpacks deep C++ header paths (~161 characters below `<DSH_HOME>`). In real testing, a deeply nested `DSH_HOME` (~95+ characters) caused `pip install torch==2.10.0` to fail with `OSError: [Errno 2] No such file or directory`. Keep `DSH_HOME` at a short path (such as standard `C:\Users\<user>\.dsh` or `D:\DSH-Data`). Neither `setup-local-asr.ps1` nor an AI Agent will automatically modify Windows registry or system path-length settings; if you intentionally need a deeper path, evaluate enabling Windows long paths manually yourself.
 
@@ -57,11 +61,11 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -All -HfEnd
 
 1. **Install-Time Integrity Verification**: `-NativeZip` / `-DownloadNative`, `-FetchModels`, and `-ConvertGguf` verify full **SHA-256** hashes for all 4 native binaries, upstream AED/VAD checkpoints, and the converted 4.73 GB FP32 GGUF against `plugin/audio/gateway/model-verification.json`. *(For a self-provided `-NativeZip`, compare the whole ZIP's SHA-256 against `SHA256SUMS.txt` first; the local `-NativeZip` branch verifies the 4 extracted native files after unpacking.)*
 2. **Basic File Detection (`doctor.ps1`)**: `doctor.ps1` `localAsrOptional` checks only native file presence and GGUF byte length—it does **not** verify hashes, Python dependencies, or live loading.
-3. **Fast Offline Component Check (`-VerifyOnly`)**:
+3. **Offline Component Check (`-VerifyOnly`)**:
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -VerifyOnly
    ```
-   Confirm `"ready": true` and every returned `checks` entry is `true`. *(For speed, `-VerifyOnly` re-hashes the 4 native binaries, verifies GGUF expected byte length `4,731,743,648`, and checks presence of VAD/tokenizer/source/venv—it does **not** re-hash the 4.73 GB GGUF file on every check and does **not** execute inference.)*
+   Confirm `"ready": true` and all checks pass. The offline check hashes the four native binaries, both model snapshots (including tokenizer and normalization data) and the full GGUF. It checks the source layout and imports the pinned CPU packages. Allow time for disk reads. It performs no inference. `-WriteConfig` leaves the existing configuration untouched if checks fail.
 4. **Live Host Load & Recognition**:
    - Because `localAsr` paths in `<DSH_HOME>\video-v2\config.json` (minimal example below) are read when the plugin loads, **restart DSH NEXT Desktop** after setup (with user approval), then run `scripts/doctor.ps1 -Json` and confirm `runtimeLoaded == true` and `runtime.localAsrReady == true`:
      ```json
@@ -82,7 +86,7 @@ Run any stage independently:
 
 1. **Install native runtime binaries** (from downloaded Release zip or GitHub Release `-DownloadNative`):
    ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -NativeZip ".\zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip" -WriteConfig
+   powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -NativeZip ".\zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip"
    ```
    *(Or compile `opt0c_native.exe` from source following [`native/README.md`](../native/README.md).)*
 2. **Create isolated Python 3.12 venv & CPU PyTorch**:
@@ -93,7 +97,7 @@ Run any stage independently:
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -FetchModels
    ```
-4. **Convert checkpoint to verified FP32 GGUF & write `config.json`**:
+4. **Convert checkpoint with gguf 0.18.0 to verified FP32 GGUF & write `config.json`**:
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -ConvertGguf -WriteConfig
    ```

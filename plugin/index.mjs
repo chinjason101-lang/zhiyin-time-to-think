@@ -1,6 +1,7 @@
 // Copyright (c) 2026 chinjason101-lang
 // SPDX-License-Identifier: SUL-1.0
 
+import {localEvidenceStatus,protectedSource,verifiedRejection,localPieceId,localView,audioFailureCode} from './host/overlap-recovery.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {mkdir,readFile,lstat,writeFile,rename,unlink,realpath,link,copyFile} from 'node:fs/promises';
 import {existsSync,readFileSync} from 'node:fs';
@@ -21,7 +22,7 @@ import {installVideoTools} from './host/tools.mjs';
 import {installVideoBoundary} from './host/boundary.mjs';
 import {installEvidenceActionApproval} from './host/evidence-action.mjs';
 import {createPublicContentCache} from './host/public-content.mjs';
-import {createAudioRuntime} from './audio/index.mjs';
+import {createAudioRuntime,localGatewayRoot} from './audio/index.mjs';
 import {cloudPlannerVersion} from './audio/cloud/limits.mjs';
 import {createVideoSettings} from './settings/index.mjs';
 import {requestVideos,readVideoInput,resolveVideoRequest,resolveVideoRoute,createPublicSourceAdapter,getVideoPrivacy} from './sources/index.mjs';
@@ -37,7 +38,8 @@ import {trackDeadlineMs} from './sources/whole-track.mjs';
 import {mediaFailure,taskProgress,transcriptionProgress} from './host/media-status.mjs';
 import {limitToReleasedSources} from './host/release-scope.mjs';
 import {recoverProvenPreflight,scheduleOfflineRecovery} from './host/preflight-recovery.mjs';
-import {scheduleReviewedDailyContinuation,verifyDailyContinuation} from './host/daily-continuation.mjs';
+import {installDailyRenewals,authorizeDailyRenewal,taskRenewal,scheduleReviewedDailyContinuation,verifyDailyContinuation,dailyPreDispatchError,
+  freshDailyRequest,verifyUnstartedDailyContinuation} from './host/daily-continuation.mjs';
 import {recoverSettledCloudAudio} from './audio/cloud/offline-recovery.mjs';
 import {resolveRuntimeConfig} from './host/runtime-config.mjs';
 import {parseOwnerVideoCommand,createOwnerVideoCommandHandler} from './host/owner-command.mjs';
@@ -49,6 +51,7 @@ import {selectedEvidence} from './audio/r2/scope.mjs';
 import {checkPinnedRemoteCarrier,attachRemoteIngress} from './host/remote-ingress.mjs';
 import {createAgentsAnywhereIngress} from './host/aa-ingress.mjs';
 
+import {chooseHistory,installLibrary,ownerReference,videoReference,projectTranscript,parseVideoMessage} from './host/owner-library.mjs';
 export const name='dsh-video-v2';
 export const inject=['tools','agents','sessions','sessionPersistence','sessionController','agentPresets','workspaceRegistry','jobs','storageDomain','llm','attachments','fs','shell','sessionQuery','workingDirectory','subagents','systemPrompt'];
 const pluginRoot=dirname(fileURLToPath(import.meta.url));
@@ -74,6 +77,7 @@ export async function apply(ctx,config={}) {
     const log=(kind,code='')=>db.prepare('INSERT INTO runtime_event(at,kind,code) VALUES(?,?,?)').run(Date.now(),kind,String(code).slice(0,100));
     const logPilot=db.prepare('INSERT INTO runtime_event(at,kind,code) VALUES(?,?,?)');
     db.exec('CREATE TABLE IF NOT EXISTS source_diagnostic(task TEXT PRIMARY KEY, at INTEGER NOT NULL, detail TEXT NOT NULL)');
+    installDailyRenewals(db);
     const saveDiagnostic=db.prepare('INSERT INTO source_diagnostic VALUES(?,?,?) ON CONFLICT(task) DO UPDATE SET at=excluded.at,detail=excluded.detail');
     const findDiagnostic=db.prepare('SELECT at,detail FROM source_diagnostic WHERE task=?');
     const {z,defineDomain,domainTable}=await loadDomainLibraries();
@@ -126,7 +130,10 @@ export async function apply(ctx,config={}) {
     const effectiveConfig={...config,pwshPath:settings.pwshPath,enabledSites:runtimeCfg.enabledSites};
     const shared=createPublicContentCache(join(dataRoot,'public-content'));
     await mkdir(join(dataRoot,'network'),{recursive:true});
-    const sites=ytDlp&&ffmpeg?createPublicSourceAdapter({ytDlp,ffmpegLocation:dirname(ffmpeg),cwd:join(dataRoot,'network'),
+    const sites=runtimeCfg.network.mode==='invalid'?{
+      async open(){throw Object.assign(Error('Invalid proxy settings'),{code:'site-proxy-configuration-invalid'});},
+      async resolveShare(){throw Object.assign(Error('Invalid proxy settings'),{code:'site-proxy-configuration-invalid'});},
+    }:ytDlp&&ffmpeg?createPublicSourceAdapter({ytDlp,ffmpegLocation:dirname(ffmpeg),cwd:join(dataRoot,'network'),
       audit:event=>{if(event.stage==='https'&&Number.isInteger(event.status))log('media-https-status',String(event.status));},
       networkMode:runtimeCfg.network.mode,proxyPort:runtimeCfg.network.proxyPort,withCookieFile:settings.withCookieFile,
       siteCookieStatus:async site=>(await settings.status()).sites[site]}):{
@@ -150,11 +157,20 @@ export async function apply(ctx,config={}) {
     backup.push(()=>audio.dispose());
     const rows=()=>[...batches.entries()].map(([,row])=>row);
     const planOf=b=>db.prepare('SELECT rowid AS position,* FROM plans WHERE session=? AND request=?').get(b.owner.sessionId,b.requestId);
+    const stopped=t=>Boolean(db.prepare('SELECT 1 FROM video_stop WHERE task=?').get(t.id)) ||
+      Boolean(db.prepare("SELECT 1 FROM task_handover WHERE source_task=? AND state IN ('target-created','completed')").get(t.id));
+    const outputDir=id=>join(dataRoot,'tasks',id);
+    const library=installLibrary({db,ctx,authority,rows,planOf,dataRoot,bindingMatches,stopped,config:effectiveConfig,outputDir});
+    const currentClaims=new WeakMap(),views=new WeakMap(),missed=new WeakMap(),deniedTurn=new WeakMap();
+    function linked(scope,id){
+      const op=library.get(id),agent=ctx.agents.get(scope.sessionId);
+      return !!op && op.session===scope.sessionId && !!library.authorized(op,agent);
+    }
     const boundary=installVideoBoundary(ctx,{db,authority,dataRoot,settingsRoot,pluginRoot,
       authorizeWrite,
       readableReport:(scope,id,path,tool)=>rows().some(b=>batchIsBound(scope,b)&&b.tasks.some(t=>t.id===id&&
         t.phases.result.status==='ready'&&t.phases.result.artifact.path===path&&(tool==='present'||t.delivery.state==='delivered'))),
-      taskBelongs:(scope,taskId)=>rows().some(b=>batchIsBound(scope,b)&&b.tasks.some(t=>t.id===taskId)),
+      taskBelongs:(scope,taskId)=>linked(scope,taskId)||rows().some(b=>batchIsBound(scope,b)&&b.tasks.some(t=>t.id===taskId)),
       historyBelongs:scope=>!scope.nativeOrdinary||db.prepare('SELECT scope FROM plans WHERE session=?').all(scope.sessionId)
         .every(row=>bindingMatches(scope,JSON.parse(row.scope)))});
     backup.push(()=>boundary.close());
@@ -168,9 +184,6 @@ export async function apply(ctx,config={}) {
     let draining=null,dirty=false,active=null,catalog=Promise.resolve(),catalogSig,admission,toolUse=new WeakMap();
     const ownerCommand=createOwnerVideoCommandHandler({db,queue,rows,canAccess:batchIsBound,
       abortActive:taskId=>{if(active?.t.id===taskId)active.abort.abort();}});
-    const stopped=t=>Boolean(db.prepare('SELECT 1 FROM video_stop WHERE task=?').get(t.id)) ||
-      Boolean(db.prepare("SELECT 1 FROM task_handover WHERE source_task=? AND state IN ('target-created','completed')").get(t.id));
-    const outputDir=id=>join(dataRoot,'tasks',id);
     const foreground=new WeakMap(), commandTurns=new WeakMap(), commandOutcomes=new Map(), commandInflight=new Map(), exports=new WeakMap(), ownerClaims=new WeakMap(), recoveryHints=new WeakMap();
     const getCommandOutcome=(sessionId,requestId)=>{
       const key=`${sessionId}:${requestId}`;
@@ -271,6 +284,11 @@ export async function apply(ctx,config={}) {
         batchIsBound(authority.identify(agent.session),b);
     }
     async function allow(agent,t) {
+      const view=views.get(t);
+      if(view){
+        if(!trustedTurn(agent)||!library.authorized(view,agent))throw Error('视频复用授权已失效。');
+        return;
+      }
       const b=rows().find(b=>b.tasks.some(x=>x.id===t.id));
       if(!b||!valid(agent,b,t))throw Error('当前会话已无权读取该视频任务。');
     }
@@ -284,6 +302,19 @@ export async function apply(ctx,config={}) {
       if(!scope)throw Object.assign(Error('此会话未获得视频工作区授权。'),{code:'owner-not-authorized'});
       if(typeof input!=='string')throw Error('请使用 video_status 中本会话已登记的任务 ID。');
       const key=input.trim();
+      const lookup=videoReference(key);
+      if(lookup&&trustedTurn(agent)){
+        const op=library.operationFor(agent,lookup,phase==='result');
+        const entry=op && library.authorized(op,agent);
+        if(entry && entry.t.phases.l0.status==='ready'){
+          const {task}=await projectTranscript(entry,op,outputDir);
+          views.set(task,op);await allow(agent,task);return task;
+        }
+        if(entry&&phase!=='result'){
+          const task={...entry.t,id:op.id,phases:{...entry.t.phases,result:{status:'pending'}}};
+          views.set(task,op);await allow(agent,task);return task;
+        }
+      }
       let source;
       try { source=readVideoInput(key); } catch { /* The input may be a task ID. */ }
       const found=rows().filter(b=>batchIsBound(scope,b)).flatMap(b=>{
@@ -311,6 +342,12 @@ export async function apply(ctx,config={}) {
       return {...effectiveConfig,cloudReleased:Boolean(readDailyCeiling(path))};
     }
     db.exec('CREATE TABLE IF NOT EXISTS actual_route(task TEXT PRIMARY KEY, decision TEXT NOT NULL)');
+    // A crash after the Local claim but before queue.reopenSettledAudio
+    // leaves a failed phase. Release only that abandoned claim on cold start.
+    const releaseInterrupted=db.prepare("UPDATE video_operations SET driver=0,state='failed',detail='本地续办已中断，请重新发送明确的续办指令。' WHERE task=? AND driver=1 AND EXISTS(SELECT 1 FROM video_local_recovery WHERE task=?)");
+    for(const b of rows())for(const t of b.tasks)
+      if(t.phases.l0.status==='failed')releaseInterrupted.run(t.id,t.id);
+    const recoveryFor=id=>db.prepare('SELECT * FROM video_local_recovery WHERE task=?').get(id);
     async function listCapabilities(agent){
       const scope=agent&&await authority.identify(agent.session);
       if(!scope)return describeAsrCapability({localAsr:runtimeCfg.localAsr,pwshAvailable:settings.pwshAvailable});
@@ -336,9 +373,16 @@ export async function apply(ctx,config={}) {
       }
       return [...ids];
     }
+    function trustedTurn(agent){
+      const claim=currentClaims.get(agent);
+      return !!claim && claim.turn===turnOf(agent) && admission?.trustedClaim(agent.session,claim.message);
+    }
     async function listStatus(agent,options){
       const scope=agent&&await authority.identify(agent.session);
       if(!scope)throw Error('此会话未通过原工作区的视频授权。');
+      const missedClaim=missed.get(agent);
+      if(missedClaim&&missedClaim.turn===turnOf(agent))return {batches:[],admission:'recognized-not-registered',
+        message:'本轮已识别视频，但缺少可核验的本人登记凭据，未启动处理。可由本人用视频号确认目标，不需要重新发送标准链接。'};
       const plans=db.prepare('SELECT request,scope,plan FROM plans WHERE session=? ORDER BY rowid DESC LIMIT 20').all(agent.id);
       const status=plans.flatMap(row=>{
         const saved=JSON.parse(row.scope);
@@ -348,18 +392,28 @@ export async function apply(ctx,config={}) {
         return [{route:plan.route,items:plan.items.map(({index,status,code})=>({index,status,code})),tasks:batch?.tasks.map(t=>{
           const progress=taskProgress(t);
           const diagnostic=progress.mediaFailure&&findDiagnostic.get(t.id);
-          const transcription=transcriptionProgress(dataRoot,t,saved);
+          const transcription=localEvidenceStatus(dataRoot,batch,t,saved,plan)??transcriptionProgress(dataRoot,t,saved);
           const handed=db.prepare("SELECT target_task,state FROM task_handover WHERE source_task=? AND state IN ('target-created','completed')").get(t.id);
-          return {id:t.id,delivery:t.delivery.state,stopped:stopped(t),...progress,
+          return {id:t.id,url:t.url.startsWith('https://')?t.url:undefined,delivery:t.delivery.state,stopped:stopped(t),...progress,
             ...(handed&&{handedOverTo:handed.target_task,handoverState:handed.state}),
             ...(plan.handoverFromTask&&{reusedAudioFromTask:plan.handoverFromTask}),
+            ...(library.handedOff(t.id)&&{state:'transcript-ready',note:'已完成转写，可在本对话基于原视频提出新的分析问题。'}),
             ...(diagnostic&&{diagnostic:{at:diagnostic.at,...JSON.parse(diagnostic.detail)}}),
             ...(transcription&&{transcription}),
-            actual:JSON.parse(db.prepare('SELECT decision FROM actual_route WHERE task=?').get(t.id)?.decision??'null'),
+            ...(transcription?.state==='local-evidence-ready'&&{state:transcription.state}),
+            actual:recoveryFor(t.id)?{effective:'Local',reason:'cloud-overlap-protected'}:JSON.parse(db.prepare('SELECT decision FROM actual_route WHERE task=?').get(t.id)?.decision??'null'),
             phases:Object.fromEntries(Object.entries(t.phases).map(([k,p])=>[k,p.status]))};
         })??[]}];
       });
-      const waiting=intakeState(scope);
+      const waiting=intakeState(scope),auth=trustedTurn(agent);
+      const claim=auth&&currentClaims.get(agent).message;
+      const trace=claim&&db.prepare('SELECT stage FROM video_intake_trace WHERE session=? AND request=?').get(agent.id,claim.source.rpcId);
+      const current=claim && (parseOwnerVideoCommand(claim.content)?.taskId??ownerReference(claim.content)?.target??requestVideos(claim.content)?.links?.[0]);
+      const query=(options?.taskId??options?.input)?.trim()||current;
+      const info=auth?library.status(agent,scope,query,!!ownerReference(claim?.content)?.explicitLookup):{};
+      const failure=trace?.stage==='registration-failed';
+      const key=videoReference(query)??(!query&&!ownerReference(claim?.content)?.explicitLookup?info.operations?.[0]?.task:undefined);
+      const batches=key?status.map(row=>({...row,tasks:row.tasks.filter(t=>t.id===key||t.url===key)})).filter(row=>row.tasks.length):status;
       const tpl=resolveReportTemplate(dataRoot);
       let recoverySummary;
       try{
@@ -444,12 +498,13 @@ export async function apply(ctx,config={}) {
           });
         }
       }catch{/* Read-only recovery inspection is advisory. */}
-      return {batches:status,capabilities:await listCapabilities(agent),...(!scope.nativeOrdinary&&{daily:dailyCloudUsage(dataRoot)}),
+      return {batches,...info,capabilities:await listCapabilities(agent),...(!scope.nativeOrdinary&&{daily:dailyCloudUsage(dataRoot)}),
         ...(recoverySummary&&{recovery:recoverySummary}),
         reportTemplate:{mode:tpl.mode,source:tpl.source,bytes:tpl.bytes,sha256:tpl.sha256,fallback:tpl.fallback,
           ...(tpl.largeTemplate&&{largeTemplate:true,sizeWarning:tpl.sizeWarning}),
           ...(tpl.warning&&{warning:tpl.warning})},
-        ...(waiting&&{admission:waiting}),...(!waiting&&!status.length&&{admission:'no-registered-video-request'})};
+        ...(failure?{admission:'registration-failed'}:waiting?{admission:waiting}:
+          !batches.length&&!info.operations?.length&&!info.history?.length?{admission:'no-registered-video-request'}:{})};
     }
     const visualPolicy=config.visualEvidence ?? {};
     const assets=createVisualAssets({sites,bins:{ffmpeg,ffprobe},policy:visualPolicy,db});
@@ -459,6 +514,22 @@ export async function apply(ctx,config={}) {
     backup.push(unreg);
     const evidenceTools=new Set(['video_locate','video_storyboard','video_zoom','video_probe','video_prefetch','video_subtitles','video_report','video_help','video_status']);
     async function visualFor(task,source,window,check,signal,dryRun=false) {
+      const op=views.get(task);
+      if(op){
+        const current=ctx.agents.get(op.session);
+        const entry=library.authorized(op,current);
+        const old=entry?.plan.reportQuestion,now=JSON.parse(op.intent).reportQuestion;
+        if(!entry||!old||old.visualMode==='off'||old.forbidImageEgress||now?.forbidImageEgress||
+          now?.visualMode==='off'||!source.visualBinding||!same(selection(current),JSON.parse(op.selection)))throw Error('Visual access denied');
+        await check();
+        const chosen=selection(current);
+        const model=await ctx.llm.resolveModelInfo(chosen.provider,chosen.model);
+        if(!model?.inputModalities?.includes('image'))throw Error('Visual model unavailable');
+        return assets({task:entry.t,source,window,signal,dryRun,directory:outputDir(entry.t.id),check:async()=>{
+          await check();
+          if(!same(chosen,selection(current)))throw Error('Visual model changed');
+        }});
+      }
       const batch=rows().find(b=>b.tasks.some(t=>t.id===task.id));
       const saved=batch && planOf(batch);
       const plan=saved && JSON.parse(saved.plan);
@@ -501,6 +572,8 @@ export async function apply(ctx,config={}) {
       }));
     }
     const offGuard=ctx.tools.guard(exec=>{
+      if(exec.agent && deniedTurn.has(exec.agent)&&deniedTurn.get(exec.agent)===turnOf(exec.agent)&&exec.name?.startsWith('video_'))
+        return '当前请求没有通过视频本人身份验证。';
       if(initialVideoTurn(exec.agent) && exec.name!=='video_status')return 'The admitted video report is handled by its own task';
       const cmd=activeCommandTurn(exec.agent);
       if(cmd){
@@ -540,24 +613,61 @@ export async function apply(ctx,config={}) {
         while(dirty&&!life.signal.aborted){dirty=false;await pass();}
       }).catch(e=>log('queue',errorClass(e))).finally(()=>{draining=null;if(dirty&&!life.signal.aborted)wake();});
     }
+    function resumeVerifiedAudio(b,t) {
+      if(stopped(t)||t.delivery.state!=='pending'||t.phases.media.status!=='ready'||
+         t.phases.l0.status!=='failed'||t.phases.l0.error!=='Audio processing paused: cloud-charge-unverified'||
+         t.phases.result.attempts||library.driver(t.id)||library.handedOff(t.id))return false;
+      const plan=JSON.parse(planOf(b)?.plan??'{}');
+      return plan.cloudMode==='daily' && plan.cloudWindowId===library.currentDay() && actualRoute(t)==='Cloud';
+    }
     async function pass() {
       const permit=await reviewedMediaPermit(dataRoot).catch(()=>{log('reviewed-media-permit-invalid');});
       for(const b of rows().sort((a,b)=>(planOf(a)?.position??Infinity)-(planOf(b)?.position??Infinity))){
-        let agent=ctx.agents.get(b.owner.sessionId);
-        if(!agent && authority.membership(b.owner.sessionId) && planOf(b) &&
+        let originalAgent=ctx.agents.get(b.owner.sessionId);
+        if(!originalAgent && authority.membership(b.owner.sessionId) && planOf(b) &&
           b.tasks.some(t=>!stopped(t)&&['pending','uncertain','blocked'].includes(t.delivery.state)&&
-            (!Object.values(t.phases).some(p=>p.status==='failed')||isReviewedMediaTask(b,t,permit)||
+            !library.driver(t.id)&&!library.handedOff(t.id)&&
+            (!Object.values(t.phases).some(p=>p.status==='failed')||isReviewedMediaTask(b,t,permit)||resumeVerifiedAudio(b,t)||
              (t.phases.l0.status==='ready'&&t.phases.result.status==='failed'&&t.phases.result.error==='Original report turn awaits settlement')))){
           // Reattach only the original, already-admitted Session through the native preset resolver.
           // This does not issue a prompt or create an owner ticket.
           const commands=ctx.get('sessionController').commands;
           if(typeof commands?.resolveAgent==='function'){
-            try{agent=await commands.resolveAgent(b.owner.sessionId);}
+            try{originalAgent=await commands.resolveAgent(b.owner.sessionId);}
             catch{log('resume-native-session-unavailable',b.owner.sessionId);continue;}
           }
         }
         for(const t of b.tasks){
-          if(!valid(agent,b,t)||!['pending','uncertain','blocked'].includes(t.delivery.state))continue;
+          const driver=library.driver(t.id);
+          let agent=originalAgent;
+          if(!driver&&library.handedOff(t.id)&&t.phases.l0.status==='ready')continue;
+          if(driver){
+            if(t.phases.l0.status==='ready'){library.release(driver,true);continue;}
+            // Never resume an interrupted owner handoff against the old session.
+            const pause=async()=>{
+              const prior=JSON.parse(driver.intent).priorError;
+              await queue.pauseContinuation(b.id,t.id,b.owner,prior===dailyPreDispatchError?prior:'Continuation authorization changed');
+              library.update(driver,'blocked','续办权限或模型已变化，未继续派发。');
+              library.release(driver,false);
+            };
+            if(driver.state!=='processing'){await pause();continue;}
+            agent=ctx.agents.get(driver.session);
+            if(!agent&&authority.membership(driver.session)){
+              try{agent=await ctx.get('sessionController').commands?.resolveAgent?.(driver.session)}catch{}
+            }
+            if(!library.authorized(driver,agent)||!same(selection(agent),JSON.parse(driver.selection))){
+              // The inserting RPC is marked admitted immediately after accept().
+              const ticket=db.prepare('SELECT state FROM ingress WHERE session=? AND request=?').get(driver.session,driver.request);
+              if(!['accepted','prepared'].includes(ticket?.state))await pause();
+              continue;
+            }
+          }else if(!valid(agent,b,t))continue;
+          if(!['pending','uncertain','blocked'].includes(t.delivery.state))continue;
+          if(resumeVerifiedAudio(b,t)&&same(selection(agent),JSON.parse(planOf(b).selection))){
+            // Re-enter the normal inventory and PCM validation path, never synthesize a slice.
+            await queue.reopenSettledAudio(b.id,t.id,b.owner);
+            log('resume-verified-audio',t.id);dirty=true;continue;
+          }
           if(isReviewedMediaTask(b,t,permit)){
             try{
               if(await reopenReviewedMedia({db,rows,queue,dataRoot,batch:b,task:t,plan:planOf(b),permit,agent,
@@ -577,17 +687,23 @@ export async function apply(ctx,config={}) {
             }
           }
           if(Object.values(t.phases).some(p=>p.status==='failed'))continue;
-          const plan=planOf(b),scope=JSON.parse(plan.scope),chosen=JSON.parse(plan.selection);
+          const plan=planOf(b),scope=JSON.parse(plan.scope),chosen=JSON.parse(driver?.selection??plan.selection);
+          const actorScope=driver?JSON.parse(driver.scope):scope;
           if(!chosen||!same(chosen,selection(agent)))continue;
           const abort=new AbortController(), signal=AbortSignal.any([life.signal,abort.signal]);
-          const live=()=>valid(agent,b,t)&&!signal.aborted&&same(selection(agent),chosen);
-          const authorize=async()=>{signal.throwIfAborted();await allow(agent,t);if(!live())throw Error('Video task scope changed');
+          const live=()=>!signal.aborted&&same(selection(agent),chosen)&&(driver?
+            library.driver(t.id)?.id===driver.id && !!library.authorized(driver,agent):valid(agent,b,t));
+          const authorize=async()=>{signal.throwIfAborted();if(!driver)await allow(agent,t);if(!live())throw Error('Video task scope changed');
+            if(!library.renewalValid(t.id,library.currentDay()))throw new EvidenceBlocked('Renewal authority changed');
             const allowed=await limitToReleasedSources(JSON.parse(plan.plan),scope,effectiveConfig,dataRoot);
             if(!allowed.links.includes(t.url))throw new EvidenceBlocked('Source no longer released');
           };
           const owner={...b.owner,taskId:t.id,assetId:t.logicalAssetId,linkIndex:t.linkIndex};
           const intent=JSON.parse(plan.plan),dir=outputDir(t.id);
-          const openSource=(sourceSignal=signal)=>sites.open(t.url,{signal:sourceSignal,privacy:intent.privacy,allowSiteLogin:config.siteLogin===true,
+          const wantsVisual=intent.reportQuestion?.visualMode && !intent.reportQuestion.forbidImageEgress &&
+            intent.reportQuestion.visualMode!=='off' && visualPolicy.allowImages===true && Array.isArray(visualPolicy.sites);
+          const openSource=(sourceSignal=signal,{boundAudio,visualMaxSide}={})=>sites.open(t.url,{signal:sourceSignal,privacy:intent.privacy,allowSiteLogin:config.siteLogin===true,
+            boundAudio,visualMaxSide,
             onTransfer:({stage,offset,end,ifRange,bytes})=>log('media-transfer-'+stage,
               [t.id,...(offset!==undefined?[offset,end,Number(ifRange)]:[]),...(bytes!==undefined?[bytes]:[])].join(':')),
             onDiagnostic:detail=>{
@@ -634,7 +750,7 @@ export async function apply(ctx,config={}) {
               }else{
                 let item;
                 try {
-                  item=await openSource();
+                  item=await openSource(signal,{visualMaxSide:wantsVisual && visualPolicy.sites.includes('bilibili') ? visualPolicy.maxSide : undefined});
                   if(!intent.forceRetranscribe)source=await shared.reuseMedia(item,{signal,authorize});
                   if(source)log('public-audio-reused',t.id);
                   else {
@@ -660,9 +776,7 @@ export async function apply(ctx,config={}) {
                     if(prepared.mode==='complete')await shared.publishMedia(item.metadata,source,{signal,authorize})
                       .catch(()=>log('public-cache-write-unavailable',t.id));
                   }
-                  if(intent.reportQuestion?.visualMode && !intent.reportQuestion.forbidImageEgress && intent.reportQuestion.visualMode!=='off' &&
-                      visualPolicy.allowImages===true && Array.isArray(visualPolicy.sites) &&
-                      visualPolicy.sites.includes(item.metadata.identity.platform)){
+                  if(wantsVisual && visualPolicy.sites.includes(item.metadata.identity.platform)){
                     try {
                       const video=item.visualTrack(visualPolicy.maxSide,Math.min(visualPolicy.maxBytes,visualPolicy.maxWholeBytes));
                       if(video)source={...source,visualBinding:video.binding};
@@ -700,49 +814,68 @@ export async function apply(ctx,config={}) {
               const caption=source.path?await captionLanguage(source,{ffprobe,signal}):null;
               const policy=await operatorConfig();
               const mode='daily';
+              const recovery=recoveryFor(t.id);
+              const pieceId=recovery?localPieceId(t.id):t.id;
+              const renewal=!recovery&&mode==='daily'?taskRenewal(db,task,plan,agent,actorScope):undefined;
+              if(renewal && (renewal.track!==source.sha256 || await mediaIdentity(source.path)!==renewal.track))
+                throw new EvidenceBlocked('Renewed Cloud source changed');
               let route=b.admission.route,cloud,grant;
+              if(actualRoute(t)==='Local')route={...route,effective:'Local'};
               const windowSeconds=readDailyPolicy(releasedScopePath(dataRoot))?.windowSeconds;
               const reuseOptions={owner,requested:intent.requested,effective:mode==='daily'?route.effective:'Local',
                 ...(mode==='daily'&&route.effective==='Cloud'&&{processingVersion:cloudPlannerVersion(windowSeconds)}),
                 signal,authorize,redo:intent.forceRetranscribe};
-              const sharedL0=await shared.reuseL0(source,reuseOptions);
+              const sharedL0=!recovery&&await shared.reuseL0(source,reuseOptions);
               if(sharedL0){
                 await authorize();
                 log('public-l0-reused',t.id);
                 return artifact(join(dir,'public-closed-l0.json'),JSON.stringify(sharedL0));
               }
               const previous=db.prepare('SELECT decision FROM actual_route WHERE task=?').get(t.id);
-              let decision=previous?JSON.parse(previous.decision):null;
+              let decision=recovery?{effective:'Local',reason:'cloud-overlap-protected'}:previous?JSON.parse(previous.decision):null;
               if(route.effective==='Cloud'&&decision?.effective!=='Local'){
-                cloud=await cloudConfig(settings,settingsRoot,policy,{mode,dataRoot,windowId:intent.cloudWindowId});
+                cloud=await cloudConfig(settings,settingsRoot,policy,{mode,dataRoot,windowId:renewal?.quota??intent.cloudWindowId});
                 grant=allowedGrant(cloud,intent,[source],agent.id,policy);
+                if(renewal){
+                  if(!cloud || grant?.windowId!==renewal.quota || dailyAdmissionState(dataRoot,cloud)!=='ready')
+                    throw new EvidenceBlocked('Renewed Cloud grant is expired or unavailable');
+                  cloud={...cloud,renewalSha256:renewal.digest};
+                  // Existing media manifests include the first bound quota. Dispatch
+                  // separately checks today's renewal, budget, and exact frozen binding.
+                  grant={...grant,windowId:renewal.bindingQuota};
+                }
                 if(mode==='daily'&&!previous){
                   const state=cloud?dailyAdmissionState(dataRoot,cloud):'expired';
-                  if(state==='pending'||state==='expired')throw new EvidenceBlocked('Daily cloud authorization requires reconciliation');
-                  if(state==='amount-limit'||!grant){
-                    if(intent.localForbidden)throw new EvidenceBlocked('Only Cloud was authorized and unavailable');
+                  if(state==='pending'||state==='expired')throw new EvidenceBlocked(dailyPreDispatchError);
+                  if(!intent.forceRetranscribe&&protectedSource(dataRoot,source,intent.requested,t.id)){
+                    if(!runtimeCfg.localAsr.ready||intent.localForbidden||intent.explicitCloud)throw new EvidenceBlocked('Audio processing paused: cloud-overlap-protected');
+                    decision={effective:'Local',reason:'cloud-overlap-protected'};
+                    log('protected-window-local',t.id);
+                  }else if(state==='amount-limit'||!grant){
+                    if(!runtimeCfg.localAsr.ready||intent.localForbidden||intent.explicitCloud)throw new EvidenceBlocked('Only Cloud was authorized and unavailable');
                     decision={effective:'Local',reason:state==='amount-limit'?'daily-estimate-limit':'source-not-approved-for-cloud'};
                   }
                 }
                 if(!grant&&decision?.effective!=='Local')throw new EvidenceBlocked('Original Cloud grant unavailable');
               }
               decision??={effective:route.effective,mode:route.effective==='Cloud'?mode:'local',...(cloud&&{windowId:cloud.window.id})};
-              if(!previous)db.prepare('INSERT INTO actual_route VALUES(?,?)').run(t.id,JSON.stringify(decision));
+              if(!previous&&!recovery)db.prepare('INSERT INTO actual_route VALUES(?,?)').run(t.id,JSON.stringify(decision));
               route={...route,effective:decision.effective};
               if(route.effective==='Local'){cloud=undefined;grant=undefined;}
               let result,opened,prepared;
               try {
-                const recognize=(runtime,selected,beforeCommit,transferFailure)=>runtime.recognize({taskId:t.id,owner,source:selected,
+                const recognize=(runtime,selected,beforeCommit,transferFailure)=>runtime.recognize({taskId:pieceId,owner:recovery?{...owner,taskId:pieceId}:owner,source:selected,
                   signal:transferFailure?AbortSignal.any([signal,transferFailure]):signal,route,cloudGrant:grant,
                   authorizationVersion:scope.epoch,
                   requested:intent.requested,language:caption?.language,redo:intent.forceRetranscribe,authorize,
-                  captions:({media})=>embeddedCaption(selected,media,{ffmpeg,signal,caption}),beforeCommit,
+                  captions:recovery?undefined:({media})=>embeddedCaption(selected,media,{ffmpeg,signal,caption}),beforeCommit,
                   onEvent:e=>log('audio-'+String(e.event??'state').slice(0,45),t.id)});
                 let verifyFallback;
+                const reopenSource=sourceSignal=>openSource(sourceSignal,{boundAudio:source.identity?.track});
                 if(source.localSingleBody){
                   if(route.effective!=='Local')throw Error('Bound Local route unavailable');
                   const receipt=source.streamReceipt;
-                  result=await runLocalSingleBody({directory:dir,receipt,owner,authorizationVersion:scope.epoch,signal,authorize,ffprobe,openSource,
+                  result=await runLocalSingleBody({directory:dir,receipt,owner,authorizationVersion:scope.epoch,signal,authorize,ffprobe,openSource:reopenSource,
                     async createRuntime(privateRoot){
                       await audio.dispose();audioMode='';
                       // Native worker file paths must stay within the Windows path budget.
@@ -750,7 +883,7 @@ export async function apply(ctx,config={}) {
                         gguf:runtimeCfg.localAsr.paths.gguf,python,localAsr:runtimeCfg.localAsr.paths});
                     },recognize,onEvent:e=>log('audio-'+e.event,t.id)});
                   if(!result.completeRequired){await authorize();return {path:result.path,sha256:await mediaIdentity(result.path)};}
-                  opened=await openSource();
+                  opened=await reopenSource();
                   prepared=await preparePublicAudioSource(opened,{target:join(dir,'track-'+randomUUID()+'.media'),
                     route,requested:intent.requested,signal,authorize});
                   source=prepared.source;
@@ -763,21 +896,24 @@ export async function apply(ctx,config={}) {
                       throw new EvidenceBlocked('Fallback PCM differs from the bound extent');
                   };
                 }else if(source.streamReceipt){
-                  opened=await openSource();
+                  opened=await reopenSource();
                   prepared=await preparePublicAudioSource(opened,{target:join(dir,'track.media'),receipt:source.streamReceipt,
                     route:b.admission.route,requested:intent.requested,signal,authorize});
                   source=prepared.source;
                 }
-                const isolatedLocalGateway=route.effective==='Local'&&(intent.reusedAudioFrom||existsSync(join(dataRoot,'audio','gateway','admission-blocked.json')))
-                  ? join(dataRoot,'local-gateway') : undefined;
-                await prepareAudio(cloud,isolatedLocalGateway);
+                await prepareAudio(cloud,route.effective==='Local'?await localGatewayRoot(dataRoot,pieceId):undefined);
                 result=await recognize(audio,source,verifyFallback);
+                if(recovery){
+                  await authorize();
+                  if(result.effective!=='Local')throw Error('Local route required');
+                  return artifact(join(dir,'local-overlap-l0.json'),JSON.stringify(localView(result.manifest,owner,source)));
+                }
                 if(prepared)verifyPublicAudioResult(prepared,result);
               }
               catch(error){
                 const msg=error.name==='SettlementPending'?'Original Gateway settlement pending':
                   error.code==='cloud-network-not-sent'?'Audio processing paused: cloud-network-not-sent':
-                  'Audio processing paused: '+errorClass(error);
+                  'Audio processing paused: '+audioFailureCode(error,errorClass);
                 throw new EvidenceBlocked(msg);
               }
               finally{opened?.close();}
@@ -827,20 +963,23 @@ export async function apply(ctx,config={}) {
               return artifact(path,appendSourceNote('# 视频分析报告\n\n'+reply.text+'\n\nL0 '+m.revision+' · 任务 '+t.id,sourceNote)+'\n');
             },
           };
-          active={t,b,agent,abort};
+          active={t,b,agent,abort,live};
           try{
             await collectVideoJob(ctx.jobs,{kind:'video-v2',owner:agent.id,label:'知音 · '+t.id.slice(0,10),run:()=>({
               cancel(){db.prepare('INSERT OR IGNORE INTO video_stop VALUES(?,?)').run(t.id,'cancelled');abort.abort();
                 return queue.cancel(b.id,t.id,b.owner);},
-              done:queue.runNext(processors,signal,{batchId:b.id,taskId:t.id}).then(out=>({status:signal.aborted?'killed':out?.status==='ready'?'completed':'failed'}))
+              done:queue.runNext(processors,signal,{batchId:b.id,taskId:t.id,audioOnly:!!driver}).then(out=>({status:signal.aborted?'killed':out?.status==='ready'||out?.status==='audio-ready'?'completed':'failed'}))
             })},life.signal);
           }finally{active=null;}
           const updated=queue.read(b.id,b.owner).tasks[t.linkIndex];
+          if(driver && updated?.phases.l0.status==='ready'){library.release(driver,true);continue;}
+          if(driver && updated?.phases.l0.status==='failed')library.release(driver,false);
           if(updated?.phases.result.status==='ready' && !signal.aborted)await deliver(b,updated,agent);
           else if(updated && !signal.aborted){
             const savedPlan=planOf(b);
             const scopeObj=savedPlan?JSON.parse(savedPlan.scope):undefined;
             const noticeContext={
+              localRoute:actualRoute(updated)==='Local'||b.admission.route.effective==='Local',
               transcription:scopeObj?transcriptionProgress(dataRoot,updated,scopeObj):undefined,
               localAsrReady:runtimeCfg.localAsr.ready,
               recoverScriptPath,
@@ -850,6 +989,7 @@ export async function apply(ctx,config={}) {
           }
         }
       }
+      await finishOperations();
     }
     async function deliver(b,t,agent){
       const plan=planOf(b),chosen=JSON.parse(plan.selection);
@@ -873,12 +1013,246 @@ export async function apply(ctx,config={}) {
         return reply?lookup():{state:'unknown'};
       }});
     }
+    // Resolve only a link from this conversation's own preceding user turn.
+    // An old message without an owner ticket can name an existing resource,
+    // never issue an authorization or a new paid job on its own.
+    function preceding(agent,event) {
+      const list=agent.session.snapshotEvents(Math.max(agent.session.inheritedEventCount??0,event.seq-160));
+      let count=0;
+      for(const e of [...list].reverse()){
+        if(e.seq>=event.seq||e.type!=='user/message'||e.data?.source?.kind!=='user')continue;
+        if(++count>6||e.data.source.principal&&e.data.source.principal.kind!=='owner')break;
+        const raw=e.data.content;
+        if(!Array.isArray(raw)||raw.length!==1||raw[0]?.type!=='text')break;
+        const prior=requestVideos(raw);
+        if(prior?.links?.length===1&&!prior.policyError&&prior.privacy!=='local_only'&&prior.items.length===1){
+          return {url:videoReference(prior.links[0]),trusted:admission.trustedClaim(agent.session,e.data),prior};
+        }
+        if(/https?:\/\/|BV[a-zA-Z0-9]{10}/u.test(raw[0].text))break;
+      }
+    }
+    const actualRoute=t=>recoveryFor(t.id)?'Local':JSON.parse(db.prepare('SELECT decision FROM actual_route WHERE task=?').get(t.id)?.decision??'null')?.effective;
+    const isLocal=({b,t})=>b.admission.route.effective==='Local'||actualRoute(t)==='Local';
+    async function requestOperation(args,entry,intent,command,blockedReason) {
+      const {agent,scope,event,requestId}=args;
+      const {b,t,stored,plan:original}=entry;
+      const live=()=>!life.signal.aborted&&ctx.agents.get(agent.id)===agent&&bindingMatches(authority.identify(agent.session),scope)&&
+        library.matches(scope,t.id).length===1;
+      const waitingForMedia=b.owner.sessionId!==scope.sessionId && ['pending','running'].includes(t.phases.media.status);
+      if(!live()&&!(waitingForMedia&&library.routeMatches(scope,t.url).some(e=>e.t.id===t.id)))
+        throw Error('Task authorization changed');
+      const previous=library.priorQuestion(agent,t.id);
+      const question=command&&previous?.reportQuestion?previous.reportQuestion:videoQuestion(command?[]:event.data.content,{inlineReport:true});
+      const ownIntent={inlineReport:true,reportQuestion:question,messageId:event.data.id,priorError:t.phases.l0.error,
+        requested:intent?.requested??previous?.requested??original.requested,privacy:'policy_required'};
+      const op=library.save(args,entry,'located',ownIntent);
+      if(waitingForMedia){
+        if(op.state==='located')library.update(op,'joined');
+        wake();return;
+      }
+      if(op.state!=='located'&&!(op.driver===1&&op.state==='processing'&&t.phases.l0.status==='failed'))return;
+      const note=async(state,detail)=>{
+        library.update(op,state,detail);
+        await notifyFailure.operation({agent,id:op.id,text:detail,live}).catch(()=>log('operation-notice-unconfirmed'));
+      };
+      if(blockedReason)return note('policy-conflict',blockedReason);
+      if(isLocal(entry)&&(intent?.explicitCloud||intent?.localForbidden||command?.renewDay)&&t.phases.media.status==='ready')
+        return note('policy-conflict','此任务使用本地转写。未切换至 Cloud 或新增派发。请查询任务状态，或按本地方式继续。');
+      let rejection;
+      if(!isLocal(entry)&&original.cloudMode==='daily'&&t.phases.media.status==='ready'&&
+          t.phases.l0.status==='failed'&&t.delivery.state==='pending'&&!t.phases.result.attempts&&
+          /^Audio processing paused: (?:video-operation-unavailable|cloud-overlap-protected)$/.test(t.phases.l0.error)){
+        try{if(actualRoute(t)==='Cloud')rejection=verifiedRejection(dataRoot,entry,await readSource(t));}
+        catch{return note('blocked','云端派发证据未通过校验，请核查任务和账本。未重新处理。');}
+        if(!rejection&&!actualRoute(t)&&t.phases.l0.error==='Audio processing paused: cloud-overlap-protected'&&
+          !original.localForbidden&&intent?.explicitLocal){
+          const source=await readSource(t);
+          if(!existsSync(join(dataRoot,'audio','gateway','task-bindings',sha256(t.id)+'.json'))&&
+            protectedSource(dataRoot,source,original.requested,t.id))rejection=[];
+        }
+        if(rejection&&(command?.renewDay||intent?.localForbidden||intent?.explicitCloud||original.explicitCloud&&!intent?.explicitLocal))
+          return note('policy-conflict','已有受保护的云端请求，未重复派发。若同意本地转写，请发送“本地ASR 分析 '+readVideoInput(t.url).id+'”。');
+      }
+      if(intent?.explicitLocal&&!rejection&&!isLocal(entry)&&t.phases.l0.status!=='ready')
+        return note('policy-conflict','已有云端任务，未用本地指令启动云端转写。');
+      if(t.phases.l0.status==='ready'){
+        library.update(op,'joined');wake();return;
+      }
+      if(t.phases.media.status==='failed')return note('failed',mediaFailure(t)?.message??'上次媒体获取失败，未复用失败记录。');
+      if(t.phases.l0.status!=='failed'){
+        library.update(op,'joined');wake();return;
+      }
+      if(rejection||isLocal(entry)){
+        if(intent?.requested&&!same(intent.requested,original.requested))
+          return note('scope-mismatch','请按原时间范围继续本地转写。');
+        if(t.phases.media.status!=='ready'||t.delivery.state!=='pending'||original.localForbidden||(!rejection&&actualRoute(t)==='Cloud')||
+           !rejection&&!/^(?:Audio processing paused: (?:video-operation-unavailable|ENOMEM|EBUSY|EAGAIN|ETIMEDOUT)|Interrupted phase)$/.test(t.phases.l0.error))
+          return note('blocked','无法确认本地转写中断原因或任务状态。请核查原任务的失败记录及本地模型状态，未派发。');
+        try{
+          const source=await readSource(t);
+          if(!source.path||source.streamReceipt||source.localSingleBody)
+            return note('blocked','原任务没有可独立复核的完整本地音轨。请在原会话核查流式媒体状态，未重新下载。');
+          if(await mediaIdentity(source.path)!==source.sha256)throw Error('Changed track');
+          if(!runtimeCfg.localAsr.ready)return note('blocked','请先完成本地 ASR 安装并重启宿主。未发起云端转写。');
+          await localGatewayRoot(dataRoot,(rejection||recoveryFor(t.id))?localPieceId(t.id):t.id);
+          if(!live()||(!rejection&&!isLocal(entry))||!same(selection(agent),JSON.parse(op.selection)))throw Error('Changed authority');
+          const current=queue.read(b.id,b.owner).tasks[t.linkIndex];
+          if(current.phases.l0.status!=='failed'||library.driver(t.id)){library.update(op,'joined');wake();return;}
+          library.drive(op,rejection);
+          await queue.reopenSettledAudio(b.id,t.id,b.owner);
+          log('owner-local-resume',op.id);wake();return;
+        }catch{
+          library.release(op,false);
+          return note('blocked','请核查原音轨完整性、本地任务绑定及会话权限。本次未续办，未切换到云端。');
+        }
+      }
+      if(t.phases.media.status!=='ready'||original.cloudMode!=='daily'||b.admission.route.effective!=='Cloud')
+        return note('failed','已找到任务，但该失败不能自动重新派发。请核对转写状态。');
+      if(intent?.requested&&!same(intent.requested,original.requested))
+        return note('scope-mismatch','所选时间范围与原授权不同，未扩大转写范围。');
+      const day=library.currentDay();
+      const renewDay=command?.renewDay??(original.cloudWindowId<day && freshDailyRequest(event.data.content,t)
+        ? day.slice(-10) : undefined);
+      const prior=db.prepare('SELECT request,quota FROM video_cloud_renewal WHERE task=? ORDER BY quota DESC LIMIT 1').get(t.id);
+      const authorizing=renewDay && original.cloudWindowId<day && (!prior || prior.quota<day || prior.request===requestId);
+      let renewal;
+      try{if(!authorizing && prior?.quota===day){
+        if(!library.renewalValid(t.id,day))throw Error('Renewal authority changed');
+        renewal=taskRenewal(db,t,stored,agent,scope);
+      }}
+      catch{return note('blocked','当日续办凭据或会话权限已变化，未派发。');}
+      const quota=renewal?.quota??original.cloudWindowId;
+      if(quota!==day && !renewDay){
+        return note('awaiting-authorization','已找到 '+readVideoInput(t.url).id+' 的完整音轨。云端授权已跨日，未派发。按今日预算继续可直接发送原视频链接。');
+      }
+      if(renewDay && 'bailian-daily-'+renewDay!==day)
+        return note('awaiting-authorization','授权日期与北京时间不符，未派发。');
+      const policy=await operatorConfig();
+      const cloud=await cloudConfig(settings,settingsRoot,policy,{mode:'daily',dataRoot,windowId:day});
+      const state=cloud?dailyAdmissionState(dataRoot,cloud):'not-ready';
+      if(state!=='ready')return note(state,state==='amount-limit'?'当日预算不足，未派发。':
+        state==='pending'?'云端仍有未确认派发或账本异常，需人工核查。':'云端当前不可用或授权失效。');
+      const check={dataRoot,db,batch:b,task:t,stored,taskId:t.id,agent,actorScope:scope,policy,cloud,live};
+      try{
+        if(!allowedGrant(cloud,original,[await readSource(t)],agent.id,policy))throw Error('Source not approved');
+        if(authorizing)await authorizeDailyRenewal({...check,renewDay,event,requestId});
+        else if(t.phases.l0.error===dailyPreDispatchError)await verifyUnstartedDailyContinuation(check);
+        else await verifyDailyContinuation({dataRoot,db,batch:b,task:t,plan:original});
+        if(!live())throw Error('Owner changed');
+        const current=queue.read(b.id,b.owner).tasks[t.linkIndex];
+        if(current.phases.l0.status!=='failed'){library.update(op,'joined');wake();return;}
+        // The dispatcher sees the claim before the queue is reopened. A fresh
+        // admission is serialized by the same ingress tail as native submits.
+        library.drive(op);
+        await queue.reopenSettledAudio(b.id,t.id,b.owner);
+        log('owner-reuse-ready',op.id);wake();
+      }catch{
+        return note('failed','原任务的媒体、授权或窗口证据未通过核验，未重复提交。');
+      }
+    }
+
+    async function acceptReference(args,plan){
+      const {scope,event,agent}=args;
+      const prior=plan.recent?preceding(agent,event):undefined;
+      const key=plan.target??prior?.url;
+      const entry=key&&library.matches(scope,key)[0];
+      if(plan.type==='video-lookup'||!key){
+        if(key||plan.recent)library.save(args,entry,entry?'located':key?'not-registered':'target-unclear',
+          {messageId:event.data.id},null,key);
+        return;
+      }
+      if(plan.recent&&!prior?.trusted){
+        const bv=entry?readVideoInput(entry.t.url).id:videoReference(key)?.startsWith('https://')?readVideoInput(key).id:undefined;
+        const op=library.save(args,entry,entry?'located':'not-registered',{messageId:event.data.id},null,key);
+        const detail=(entry?'已定位此前的视频任务。':'已识别链接。')+'之前的链接没有登记票据，未派发。'+
+          (bv?.startsWith('BV')?'如需处理，请确认“分析 '+bv+'”，无需重发链接。':'请确认视频号。');
+        library.update(op,op.state,detail);
+        return;
+      }
+      if(plan.shortCommand){
+        if(!entry)return acceptReference(args,{type:'video-lookup',target:key});
+        const text=event.data.content[0].text.replace(plan.target,' '+entry.t.url+' ');
+        const next=parseVideoMessage([{type:'text',text}]);
+        if(!next||next.type==='video-lookup')return acceptReference(args,{type:'video-lookup',target:key});
+        const intent=next.type==='video-reference'?requestVideos([{type:'text',text:entry.t.url}]):next;
+        if(!intent||intent.policyError||intent.forbidEgress||intent.links?.[0]!==entry.t.url)return;
+        return {...intent,referencedTask:entry.t.id};
+      }
+      const url=entry?.t.url??key;
+      if(!videoReference(url)||!url.startsWith('https://'))return;
+      const intent=prior?.prior??requestVideos([{type:'text',text:url}]);
+      if(!intent)return;
+      if(entry&&entry.t.phases.media.status!=='failed')return requestOperation(args,entry,intent);
+      return intent;
+    }
+
+    async function finishOperations(){
+      for(const op of library.pending()){
+        if(life.signal.aborted)return;
+        let agent=ctx.agents.get(op.session);
+        if(!agent && authority.membership(op.session)){
+          try{agent=await ctx.get('sessionController').commands?.resolveAgent?.(op.session)}catch{}
+        }
+        if(!agent||!library.bound(op,agent))continue;
+        const entry=library.authorized(op,agent);
+        if(!entry){
+          if(op.url&&library.routeMatches(JSON.parse(op.scope),op.url).some(e=>e.t.id===op.task&&
+              ['pending','running'].includes(e.t.phases.media.status)))continue;
+          library.update(op,'blocked','未取得可复用的公开媒体或来源权限已变化。');continue;
+        }
+        const {t}=entry;
+        if(t.phases.media.status==='failed'||t.phases.l0.status==='failed'){
+          library.update(op,'failed',t.phases.media.status==='failed'?mediaFailure(t)?.message:'转写暂停，已保留可用证据。');
+          continue;
+        }
+        if(t.phases.l0.status!=='ready')continue;
+        const chosen=JSON.parse(op.selection);
+        const live=()=>!life.signal.aborted && !!library.authorized(op,agent) && same(selection(agent),chosen);
+        const authorize=async()=>{if(!live())throw new EvidenceBlocked('Reused evidence scope changed')};
+        if(!chosen||!live())continue;
+        try{
+          library.update(op,'reporting');
+          const {manifest:m,task}=await projectTranscript(entry,op,outputDir);
+          const intent=JSON.parse(op.intent),question=intent.reportQuestion;
+          const dir=outputDir(op.id),path=join(dir,'video-'+op.id+'.md');
+          if(selectedEvidence(m,m.owner,intent.requested,{allowIncomplete:true}).coverage==='incomplete-selected')
+            throw new EvidenceBlocked('所选范围包含尚未核实的语音窗口，未生成分析。');
+          const source=await readSource(t);
+          const previousQuestion=entry.plan.reportQuestion;
+          const permitImages=previousQuestion?.visualMode!=='off'&&!previousQuestion?.forbidImageEgress&&
+            !question.forbidImageEgress && question.visualMode!=='off' && source.visualBinding;
+          const prepared=await prepareReportEvidence({task,visualPolicy,reportTemplate:resolveReportTemplate(dataRoot),authorizationVersion:JSON.parse(op.scope).epoch,
+            source:permitImages?source:undefined,intent:{...intent,...question},manifest:m,ctx,boundary,agent,authorize,
+            signal:life.signal,bins:{ffmpeg,ffprobe},directory:dir,
+            acquireVisual:async(window,check,src)=>assets({task:t,source:src,window,check:async()=>{await authorize();await check()},
+              signal:life.signal,directory:outputDir(t.id)})});
+          if(question.visualMode==='required'&&prepared.provenance.visual.state!=='attached')
+            throw new EvidenceBlocked('所需画面尚未核实，不能仅凭文字推断。');
+          if(!prepared.hasSpeech && prepared.provenance.visual.state!=='attached')
+            throw new EvidenceBlocked('没有可用于该问题的已验证音画证据。');
+          const sourceNote=intent.requested?.length?
+            '本次仅依据已选片段（'+intent.requested.map(r=>r.from/16000+'–'+r.to/16000+' 秒').join('、')+'）分析。':undefined;
+          const reply=await turns.run({agent,task:op.id,purpose:'report',chosen,signal:life.signal,live,path,sourceNote,
+            content:prepared.content,commit:async body=>{await authorize();return artifact(path,body)}});
+          await authorize();
+          if(!reply || await mediaIdentity(path)!==sha256(reply.text))throw new EvidenceBlocked('当前对话报告交付尚未确认。');
+          library.update(op,'delivered',null,{path,sha256:sha256(reply.text)});
+          log('owner-report-delivered',op.id);
+        }catch(error){
+          const detail=error instanceof EvidenceBlocked&&/^[\u4e00-\u9fff]/u.test(error.message)?error.message:'已有视频证据，但当前报告未能通过验证或交付。';
+          library.update(op,'failed',detail);
+          await notifyFailure.operation({agent,id:op.id,text:detail,live}).catch(()=>{});
+          log('owner-report-failed',errorClass(error));
+        }
+      }
+    }
+
     function parse(content){
       const command=parseOwnerVideoCommand(content);
       if(command)return command;
       const save=ownerExport(content);
       if(save)return {type:'owner-markdown-export'};
-      const intent=requestVideos(content);
+      const intent=parseVideoMessage(content);
       if(!intent && content.some(block=>['file','image'].includes(block.type)) && getVideoPrivacy(content)==='local_only')
         return {forbidEgress:true};
       if(intent?.privacy==='local_only')return {...intent,forbidEgress:true};
@@ -951,8 +1325,29 @@ export async function apply(ctx,config={}) {
           const savedPlan=planOf(b);
           const savedScope=savedPlan?JSON.parse(savedPlan.scope):scope;
           try{
-            await verifyDailyContinuation({dataRoot,batch:b,task:t,plan:JSON.parse(savedPlan.plan)});
-            const resumed=ctx.agents.get(scope.sessionId);
+            const resumed=ctx.agents.get(scope.sessionId),original=JSON.parse(savedPlan.plan);
+            if(isLocal({b,t})){
+              const entry=library.matches(scope,t.id)[0];
+              if(!entry)throw Error('Local task cannot be continued in this scope');
+              await requestOperation({agent:resumed,scope:savedScope,event,requestId},entry,undefined,plan);
+              return recordCommandOutcome(scope.sessionId,requestId,{type:plan.type,status:'local-requested',
+                summary:'已按本地路径检查续办请求，未切换到云端。请以任务状态或续办提示为准。'});
+            }
+            const policy=await operatorConfig();
+            const renewal=taskRenewal(db,t,savedPlan,resumed,savedScope);
+            const cloud=await cloudConfig(settings,settingsRoot,policy,{mode:'daily',dataRoot,windowId:renewal?.quota??original.cloudWindowId});
+            if(!cloud||dailyAdmissionState(dataRoot,cloud)!=='ready'){
+              const usage=dailyCloudUsage(dataRoot);
+              if(usage.state==='available'&&!usage.pendingRequests&&!usage.validationPending&&!existsSync(join(dataRoot,'audio','gateway','admission-blocked.json'))){
+                return recordCommandOutcome(scope.sessionId,requestId,{type:plan.type,status:'authorization-required',
+                  summary:'当前云端授权、配置或当日剩余预算不足，未重新派发。请检查知音设置，跨日可重新发送原视频链接。'});
+              }
+              throw Error('Unconfirmed Cloud settlement');
+            }
+            if(t.phases.l0.error===dailyPreDispatchError)await verifyUnstartedDailyContinuation({
+              dataRoot,db,batch:b,task:t,stored:savedPlan,taskId:t.id,agent:resumed,policy,cloud,live:()=>valid(resumed,b,t)
+            });
+            else await verifyDailyContinuation({dataRoot,db,batch:b,task:t,plan:original});
             if(!valid(resumed,b,t))throw Error('Original task authorization changed');
             await queue.reopenSettledAudio(b.id,t.id,b.owner);
             log('owner-resume-ready',t.id);
@@ -965,7 +1360,7 @@ export async function apply(ctx,config={}) {
             log('owner-resume-unavailable',t.id);
             const tr=transcriptionProgress(dataRoot,t,savedScope);
             const fenceActive=existsSync(join(dataRoot,'audio','gateway','admission-blocked.json'));
-            const pendingBlock=fenceActive||tr?.reservedWindows>0||/Unconfirmed/i.test(error?.message??'');
+            const pendingBlock=fenceActive||tr?.state==='settlement-unknown'||/Unconfirmed/i.test(error?.message??'');
             const summary=pendingBlock
               ? `任务 ${t.id.slice(0,10)} 当前仍处于未结算云端保护状态（存在挂起切片或熔断锁），暂不能直接继续云端 ASR。已保全音轨与已完成切片（${tr?.providerCompletedWindows??0} 片）均未丢失。`
               : `任务 ${t.id.slice(0,10)} 暂不满足自动云端续办条件（原因：${error?.message??'verification-failed'}）。`;
@@ -1054,6 +1449,8 @@ export async function apply(ctx,config={}) {
             };
             delete switchedPlan.cloudMode;
             delete switchedPlan.cloudWindowId;
+            delete switchedPlan.explicitCloud;
+            delete switchedPlan.localForbidden;
             const owner={workspaceId:scope.workspaceId,sessionId:scope.sessionId,messageId:event.data.id,
               ...(scope.kind==='ordinary'?{kind:'ordinary',requestId}:{role:scope.role})};
             const targetBatchId=sha256(JSON.stringify(['video-batch/r1',owner.sessionId,owner.messageId]));
@@ -1130,8 +1527,33 @@ export async function apply(ctx,config={}) {
       commandInflight.set(inflightKey,promise);
       return promise;
     }
+    // Only dispatch through the persisted native event when a dated renewal,
+    // a new media request or a cross-session operation needs that event's identity.
+    function resumeTarget(scope,plan){
+      if(plan?.type!=='resume-video-task'||!plan.taskId||!scope)return;
+      const target=library.matches(scope,plan.taskId)[0];
+      if(target && (plan.renewDay || isLocal(target) || target.b.owner.sessionId!==scope.sessionId ||
+          target.t.phases.media.status==='failed' || target.t.phases.l0.status==='ready' ||
+          library.driver(target.t.id) || library.handedOff(target.t.id)))return target;
+    }
     async function accept({scope,event,requestId,plan,preflight}){
       if(plan?.type==='owner-markdown-export')return;
+      const invoking=ctx.agents.get(scope.sessionId);
+      const actor=()=>({scope:{...scope,epoch:takeEpoch(scope.sessionId)},event,requestId,agent:invoking});
+      if(['video-lookup','video-reference'].includes(plan?.type)){
+        if(!invoking)return;
+        plan=await acceptReference(actor(),plan);
+        if(!plan)return;
+      }
+      if(plan?.type==='resume-video-task' && invoking && plan.taskId){
+        const target=resumeTarget(scope,plan);
+        if(target?.t.phases.media.status==='failed'&&!plan.renewDay)
+          return accept({scope,event,requestId,plan:requestVideos([{type:'text',text:target.t.url}])});
+        if(target){
+          return requestOperation(actor(),target,undefined,plan);
+        }
+        if(plan.renewDay)return;
+      }
       if(['cancel-video-task','resume-video-task','switch-local-video-task'].includes(plan?.type)){
         await executeOwnerCommand({scope,event,requestId,plan});
         return;
@@ -1142,6 +1564,44 @@ export async function apply(ctx,config={}) {
       const prev=db.prepare('SELECT * FROM plans WHERE session=? AND request=?').get(scope.sessionId,requestId);
       if(prev && !bindingMatches(scope,JSON.parse(prev.scope)))throw Error('Video authorization changed during admission');
       let resolved=prev?JSON.parse(prev.plan):await resolveVideoRequest(await limitToReleasedSources(preflight??plan,scope,effectiveConfig,dataRoot),{resolveShare:sites.resolveShare,signal:life.signal});
+      if(!prev&&resolved.links.length){
+        const fresh=[];
+        for(const url of resolved.links){
+          const history=library.routeMatches(scope,url);
+          const entry=chooseHistory(history,resolved);
+          if(!entry && history.length && isLocal(history[0]) && !resolved.explicitCloud){
+            if(resolved.localForbidden)throw Error('Conflicting ASR preference');
+            resolved={...resolved,preferred:'Local',explicitLocal:true};
+          }
+          if(entry?.t.phases.media.status==='failed'){
+            // Only a new trusted request can create a new batch. Never reopen a failed download.
+            if(entry.b.owner.sessionId===scope.sessionId&&entry.b.requestId===requestId)continue;
+            const local=isLocal(entry);
+            if((local&&!resolved.explicitLocal&&(resolved.links.length>1||resolved.localForbidden||resolved.explicitCloud))||
+                (entry.plan.localForbidden&&(resolved.explicitLocal||resolved.links.length>1))||
+                (entry.plan.requested&&!resolved.requested&&resolved.links.length>1)){
+              await requestOperation(actor(),entry,resolved,undefined,'请单独按原 ASR 路径和时间范围重试该视频。');continue;
+            }
+            if(entry.plan.requested&&!resolved.requested&&!resolved.fullVideo)resolved={...resolved,requested:entry.plan.requested};
+            if(local)resolved={...resolved,preferred:'Local',explicitLocal:true};
+            if(entry.plan.localForbidden)resolved={...resolved,localForbidden:true};
+            fresh.push(url);continue;
+          }
+          if(resolved.forceRetranscribe&&['ready','failed'].includes(entry?.t.phases.l0.status)&&!library.driver(entry.t.id)){
+            if(isLocal(entry)&&!resolved.explicitCloud){
+              if(resolved.links.length>1&&!resolved.explicitLocal || resolved.localForbidden){
+                await requestOperation(actor(),entry,resolved,undefined,'请单独指定该视频的本地或云端转写方式。');continue;
+              }
+              resolved={...resolved,preferred:'Local',explicitLocal:true};
+            }
+            fresh.push(url);continue;
+          }
+          if(!entry){fresh.push(url);continue;}
+          await requestOperation(actor(),entry,resolved);
+        }
+        if(!fresh.length)return;
+        if(fresh.length!==resolved.links.length)resolved={...resolved,links:fresh};
+      }
       const latest=await authority.identify(agent.session);
       if(!latest||latest.approvalId!==scope.approvalId||latest.workspaceId!==scope.workspaceId)throw Error('Video authorization changed during admission');
       const storeScope={...scope,epoch:takeEpoch(scope.sessionId)};
@@ -1154,7 +1614,7 @@ export async function apply(ctx,config={}) {
           dailyCandidate=!!cloud;
         }
       }
-      const route=prev?resolved.route:resolveVideoRoute(resolved,{localReady:runtimeCfg.localAsr.ready,cloudEnabled:dailyCandidate,cloudPermitted:dailyCandidate});
+      const route=prev?resolved.route:resolveVideoRoute(resolved,{localReady:runtimeCfg.localAsr.ready&&!resolved.explicitCloud,cloudEnabled:dailyCandidate,cloudPermitted:dailyCandidate});
       if(!prev){
         resolved={...resolved,route,inlineReport:true,reportQuestion:videoQuestion(event.data.content,{inlineReport:true}),
           ...(dailyCandidate&&{cloudMode:cloud.mode,cloudWindowId:cloud.window.id})};
@@ -1194,16 +1654,26 @@ export async function apply(ctx,config={}) {
         observe:(stage,ok)=>log('remote-video-'+stage,ok?'yes':'no')});
     };
     connectRemote();
-    const offServices=ctx.on('internal/service',()=>{if(pinnedCarrier)connectRemote();});
+    const offServices=ctx.on('internal/service',()=>{connectRemote();});
     const claimed=ctx.on('agent/inbox/claimed',({agent,message,turn})=>{
       const request=message?.source?.rpcId;
       if(message?.source?.kind==='user'){
+        currentClaims.delete(agent);
+        missed.delete(agent);
+        if(message.source.principal && (message.source.principal.kind!=='owner'||Object.keys(message.source.principal).length!==1))
+          deniedTurn.set(agent,turn);
         if(ownerClaims.get(agent)===turn){exports.delete(agent);foreground.delete(agent);commandTurns.delete(agent);return;}
         ownerClaims.set(agent,turn);
-        if(!request||!admission.trustedClaim(agent.session,message))return;
+        if(!request||!admission.trustedClaim(agent.session,message)){
+          if(requestVideos(message.content)?.links?.length){
+            missed.set(agent,{turn});foreground.set(agent,turn);
+          }
+          return;
+        }
+        currentClaims.set(agent,{turn,message});
         const cmd=parseOwnerVideoCommand(message.content);
         if(cmd){
-          commandTurns.set(agent,{turn,requestId:request,messageId:message.id,type:cmd.type,taskId:cmd.taskId,message,checkedStatus:false});
+          commandTurns.set(agent,{turn,requestId:request,messageId:message.id,type:cmd.type,taskId:cmd.taskId,renewDay:cmd.renewDay,message,checkedStatus:false});
           return;
         }
         const save=ownerExport(message.content);
@@ -1212,7 +1682,8 @@ export async function apply(ctx,config={}) {
           const cwd=ctx.workingDirectory.get(agent.session)??owner.canonicalPath;
           const path=(save.kind!=='answer'||answer)&&exportPath(save,cwd,answer?.seq??agent.session.seq);
           exports.set(agent,{...save,turn,owner,cwd,path,body:answer?.body});
-        } else if(requestVideos(message.content)?.items.some(item=>['ready','pending'].includes(item.status)))foreground.set(agent,turn);
+        } else if(parseVideoMessage(message.content)?.items?.some(item=>['ready','pending'].includes(item.status))||
+            ['video-reference','resume-video-task'].includes(parse(message.content)?.type))foreground.set(agent,turn);
       }
     },{global:true});
     const interleaved=ctx.on('agent/pre-step',async ({agent,messages,turn},next)=>{
@@ -1222,7 +1693,7 @@ export async function apply(ctx,config={}) {
       if(cmd?.turn===turn){
         if(userMessages.length>1){
           commandTurns.delete(agent);
-        }else if(cmd.message&&!getCommandOutcome(agent.id,cmd.requestId)&&admission.trustedClaim(agent.session,cmd.message)){
+        }else if(cmd.message&&!cmd.renewDay&&!getCommandOutcome(agent.id,cmd.requestId)&&admission.trustedClaim(agent.session,cmd.message)){
           try{
             const scope=await authority.identify(agent.session);
             const events=agent.session.snapshotEvents(Math.max(0,agent.session.inheritedEventCount??0));
@@ -1231,7 +1702,7 @@ export async function apply(ctx,config={}) {
               Array.isArray(e.data?.inserted)&&e.data.inserted.some(m=>m.id===cmd.message.id&&
                 m.source?.rpcId===cmd.requestId&&sha256(JSON.stringify(m.content))===digest));
             const live=await authority.identify(agent.session);
-            if(scope&&live&&spliced&&live.kind===scope.kind&&live.role===scope.role&&
+            if(scope&&live&&spliced&&!resumeTarget(scope,cmd)&&live.kind===scope.kind&&live.role===scope.role&&
               live.workspaceId===scope.workspaceId&&live.sessionId===scope.sessionId&&
               live.canonicalPath===scope.canonicalPath&&live.approvalId===scope.approvalId){
               await executeOwnerCommand({
@@ -1278,10 +1749,10 @@ export async function apply(ctx,config={}) {
       refreshCatalog();
     },{global:true});
     const registry=ctx.on('domain/changed',event=>{if(event.domain==='workspace'){
-      if(active&&!valid(active.agent,active.b,active.t))active.abort.abort();refreshCatalog();wake();
+      if(active&&!active.live())active.abort.abort();refreshCatalog();wake();
     }},{global:true});
     const presetChanged=ctx.on('agent-preset/selected',sessionId=>{
-      if(active?.agent.id===sessionId&&!valid(active.agent,active.b,active.t))active.abort.abort();
+      if(active&&!active.live())active.abort.abort();
       refreshCatalog();wake();
     },{global:true});
     const timed=setInterval(()=>{refreshCatalog();wake();},20000);timed.unref();
@@ -1289,14 +1760,22 @@ export async function apply(ctx,config={}) {
     for(const a of ctx.agents.list())admission.recover(a.session);
     refreshCatalog();wake();
     const version=(await readJson(join(pluginRoot,'package.json'))).version;
-    const configuredState=()=>({bailian:existsSync(join(settings.stores.bailianDirectory,'bailian.dpapi'))?'configured':'unconfigured'});
+    const configuredState=()=>{
+      if(!existsSync(join(settings.stores.bailianDirectory,'bailian.dpapi')))return {};
+      try{
+        const {workspace}=JSON.parse(readFileSync(join(settingsRoot,'beijing-workspace.json'),'utf8'));
+        if(typeof workspace==='string'&&!workspace.startsWith('sk-')&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(workspace))
+          return {bailian:'configured'};
+      }catch{ /* An absent or malformed workspace cannot select Cloud. */ }
+      return {};
+    };
     const runtime={version,pid:process.pid,hostExe:process.execPath,entry:fileURLToPath(import.meta.url),effective:currentRoute(configuredState()),
       networkMode:runtimeCfg.network.mode,
       pwshAvailable:settings.pwshAvailable,
       localAsrReady:runtimeCfg.localAsr.ready,
       localAsrMissing:runtimeCfg.localAsr.missing,
       dependencies:{ffmpeg:Boolean(ffmpeg),ffprobe:Boolean(ffprobe),ytDlp:Boolean(ytDlp),node:Boolean(node)},
-      remoteOwnerBridge:remoteBridge?.active===true,remoteOwnerBridgeState:remoteBridge?.reason??'mounted',
+      nativeOwnerBridge:remoteBridge?.active===true,remoteOwnerBridge:remoteBridge?.remoteActive===true,remoteOwnerBridgeState:remoteBridge?.remoteReason??remoteBridge?.reason??'mounted',
       agentsAnywhereBridge:aa.active===true,agentsAnywhereState:aa.reason??'pinned-direct-sender',agentsAnywhereRuntimeVerified:aa.inspectInstalledSender(),
       registered:ctx.tools.definitions().map(t=>t.name).filter(n=>n?.startsWith('video_')).sort(),
       startedAt:new Date().toISOString()};
@@ -1306,10 +1785,10 @@ export async function apply(ctx,config={}) {
     const stateTimer=setInterval(()=>{refreshing=refreshing.then(async()=>{
       const effective=currentRoute(configuredState());
       if(life.signal.aborted)return;
-      const bridgeActive=remoteBridge?.active===true;
+      const bridgeActive=remoteBridge?.remoteActive===true;
       const aaVerified=aa.inspectInstalledSender();
-      if(effective===runtime.effective && bridgeActive===runtime.remoteOwnerBridge && aaVerified===runtime.agentsAnywhereRuntimeVerified)return;
-      const next={...runtime,effective,remoteOwnerBridge:bridgeActive,remoteOwnerBridgeState:remoteBridge?.reason??'mounted',agentsAnywhereRuntimeVerified:aaVerified},pending=statePath+'.'+randomUUID();
+      if(effective===runtime.effective && (remoteBridge?.active===true)===runtime.nativeOwnerBridge && bridgeActive===runtime.remoteOwnerBridge && aaVerified===runtime.agentsAnywhereRuntimeVerified)return;
+      const next={...runtime,effective,nativeOwnerBridge:remoteBridge?.active===true,remoteOwnerBridge:bridgeActive,remoteOwnerBridgeState:remoteBridge?.remoteReason??remoteBridge?.reason??'mounted',agentsAnywhereRuntimeVerified:aaVerified},pending=statePath+'.'+randomUUID();
       await writeFile(pending,JSON.stringify(next),{flag:'wx',flush:true});await rename(pending,statePath);
       Object.assign(runtime,next);
     }).catch(e=>log('status-update-unavailable',errorClass(e)));},10000);stateTimer.unref();
