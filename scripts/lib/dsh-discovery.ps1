@@ -1087,7 +1087,14 @@ function Find-ZhiyinDshApp([AllowNull()][string]$DshHome) {
     $asar = Join-Path $appDir 'resources\app.asar'
     $pluginCli = Join-Path $asar 'lib\plugin-cli.js'
     $ver = $null
-    try { $ver = (Get-Item -LiteralPath $exePath).VersionInfo.ProductVersion } catch {}
+    try {
+        $info = (Get-Item -LiteralPath $exePath).VersionInfo
+        $ver = $info.ProductVersion
+        # Electron may store x.y.z.0 in ProductVersion and the release channel in FileVersion.
+        if ($info.FileVersion -match '^(\d+\.\d+\.\d+)-next$' -and $ver -eq ($Matches[1] + '.0')) {
+            $ver = $info.FileVersion
+        }
+    } catch {}
     return [pscustomobject]@{
         exe = $exePath
         appDir = $appDir

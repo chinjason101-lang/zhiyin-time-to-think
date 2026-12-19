@@ -23,7 +23,7 @@ REVISION = "2304afed56eacfee6256dee5937ed22ffa0b64ec"
 BIN = Path(os.environ.get("ZHIYIN_NATIVE_DIR") or (HERE / "native"))
 EXE = BIN / "opt0c_native.exe"
 RUNTIME = {
-    EXE.name: "596c4b636edd348923183fff71782ba3856064c0e3e488be7645d9e3451d1163",
+    EXE.name: "2e3a3d836c96bd6571170ecf780907c08b32d636cac764f52183ed163b30be68",
     "libomp.dll": "4bb42f6992056941a00c18e5517f7de65f1e01cbf66c8123e2d2ece67e04f648",
     "libc++.dll": "952b41b1370ddb5e7299cc9fcefce2ad8c2021409948b057ec4d903c03760b6c",
     "libunwind.dll": "8d9f60801f50c0a6cb7beb7fd2e121f98bf39ebe40e6c7e07a8a39fccb817c03",

@@ -55,7 +55,7 @@
     "sourceSha256": "12716492ecb1f108bd3683d906b299600c4b73f73b9d09fec0540def64f7648e"
   },
   "gateway/crisp_worker.py": {
-    "derivedSha256": "90011da2545837119b507cc881d18951ebe8aca81c7e93d32e64906b5306e70f",
+    "derivedSha256": "941c694761d8e04e840f51f1a0df7cbe9f90628fe0b83cdd2ee8d3e0512d95dc",
     "source": "work/opt-0c-r1/release/gateway/crisp_worker.py",
     "sourceSha256": "759859d51833994035ec2c9e039c9c7bcc627ebebbd9ac841829b56db7729b93"
   },
@@ -70,7 +70,7 @@
     "sourceSha256": "b044c33dc59157dcb9da06701177fe39eb18d19ab62c8ed5ff3b49e1d4e46880"
   },
   "gateway/model-verification.json": {
-    "derivedSha256": "46411aa73e863b488bc2589b97a4026f807983de171800930f776511d3297104",
+    "derivedSha256": "193d6dfbeb61740f4928a6bee2f3a20008a0f54b9c9178fd20e39584ae292704",
     "source": "outputs/OPT/OPT-0C-R1/release-files.json",
     "sourceSha256": "983fa08fef24d9ed2cc6bc0bce8a8fd118f0879e123916cd335df33018f42c04"
   },
@@ -90,7 +90,7 @@
     "sourceSha256": "8d9f60801f50c0a6cb7beb7fd2e121f98bf39ebe40e6c7e07a8a39fccb817c03"
   },
   "gateway/native/opt0c_native.exe": {
-    "derivedSha256": "596c4b636edd348923183fff71782ba3856064c0e3e488be7645d9e3451d1163",
+    "derivedSha256": "2e3a3d836c96bd6571170ecf780907c08b32d636cac764f52183ed163b30be68",
     "source": "work/opt-0c-r1/release/gateway/native/opt0c_native.exe",
     "sourceSha256": "596c4b636edd348923183fff71782ba3856064c0e3e488be7645d9e3451d1163"
   },

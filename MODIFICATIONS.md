@@ -45,3 +45,4 @@ Both the patch and conversion helper remain licensed under the **MIT License** (
 
 1. **`native/crispasr-patch/runtime.patch`**: Modifies `src/core/gguf_loader.cpp`, `src/core/sched_prof.h`, `src/firered_asr.cpp`, and `src/firered_asr.h` to support read-only FP32 GGUF mmap loading, official AED beam settings, phase timing observers, and CTC logit callbacks for exact timestamp forced alignment.
 2. **`scripts/convert_fp32.py`**: Adapted from `models/convert-firered-asr-to-gguf.py` to convert official `FireRedASR2-AED` FP32 checkpoints into verified FP32 GGUF files with full tensor round-trip SHA-256 verification.
+3. **Prebuilt `opt0c_native.exe`**: In the Windows x64 release, diagnostic strings for CrispASR and ggml use a project-relative source path in place of the local build directory. The executable code and license notices are unchanged.
