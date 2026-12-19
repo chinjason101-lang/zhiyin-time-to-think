@@ -298,6 +298,271 @@ function Resolve-ZhiyinDepSpecTarget([string]$DepSpec, [string]$ProfileDir) {
     }
 }
 
+function ConvertFrom-ZhiyinYamlScalar([string]$Raw) {
+    if ($null -eq $Raw) { return $null }
+    $s = $Raw.Trim()
+    if (-not $s) { return $null }
+    # Reject block scalars, flow collections, anchors, aliases, tags, or explicit keys.
+    if ($s -match '^[|\>\{\[\&\*\!\?]') { return $null }
+
+    if ($s.StartsWith("'")) {
+        if ($s -match "^'((?:[^']|'')*)'(?:\s+#.*)?$") {
+            $val = $Matches[1].Replace("''", "'")
+            if (-not $val) { return $null }
+            return $val
+        }
+        return $null
+    }
+    if ($s.StartsWith('"')) {
+        if ($s -match '^("(?:[^"\\]|\\.)*")(?:\s+#.*)?$') {
+            try {
+                $val = [string]($Matches[1] | ConvertFrom-Json)
+                if (-not $val) { return $null }
+                return $val
+            } catch {
+                return $null
+            }
+        }
+        return $null
+    }
+
+    # Unquoted scalar: strip trailing inline comment only when preceded by whitespace.
+    $unquoted = ($s -replace '\s+#.*$', '').Trim()
+    if (-not $unquoted) { return $null }
+    if ($unquoted -match '["'']') { return $null }
+    return $unquoted
+}
+
+function Get-ZhiyinPnpmLockDependencyRecord([string]$LockText, [string]$PkgName) {
+    $fail = {
+        param([string]$Reason)
+        return [pscustomobject]@{
+            ok = $false
+            reason = $Reason
+            scope = $null
+            specifier = $null
+            version = $null
+        }
+    }
+    if (-not $LockText) { return (& $fail 'lockfile-empty') }
+    $lines = $LockText -split "\r?\n"
+
+    $mode = 'top'
+    $importersIndent = -1
+    $importersChildIndent = -1
+    $rootImporterIndent = -1
+    $rootSectionIndent = -1
+    $depsIndent = -1
+    $depKeyIndent = -1
+    $pkgIndent = -1
+    $fieldIndent = -1
+    $activeScope = $null
+
+    $matchesFound = 0
+    $matchedScope = $null
+    $specifier = $null
+    $version = $null
+    $specSeen = $false
+    $verSeen = $false
+    $inlineScalarMode = $false
+
+    $kvPattern = '^(''(?:[^'']|'''')*''|"(?:[^"\\]|\\.)*"|[^:#]+?)\s*:(?:\s+(.*)|\s*)$'
+
+    foreach ($line in $lines) {
+        if ($line -match '^\s*(?:#.*)?$') { continue }
+        if ($line -match '^\t' -or $line -match '^ +\t') {
+            return (& $fail 'tab-indentation-unsupported')
+        }
+        $trimmedStart = $line.TrimStart(' ')
+        $indent = $line.Length - $trimmedStart.Length
+
+        # Unwind nested scopes when indentation drops back.
+        if ($mode -eq 'pkg' -and $indent -le $pkgIndent) {
+            $mode = 'deps'
+            $pkgIndent = -1
+            $fieldIndent = -1
+        }
+        if ($mode -eq 'deps' -and $indent -le $depsIndent) {
+            if ($activeScope -eq 'importers') {
+                $mode = 'root-importer'
+            } else {
+                $mode = 'top'
+                $activeScope = $null
+            }
+            $depsIndent = -1
+            $depKeyIndent = -1
+        }
+        if ($mode -eq 'root-importer' -and $indent -le $rootImporterIndent) {
+            $mode = 'importers'
+            $rootImporterIndent = -1
+            $rootSectionIndent = -1
+        }
+        if ($mode -eq 'importers' -and $indent -le $importersIndent) {
+            $mode = 'top'
+            $importersIndent = -1
+            $importersChildIndent = -1
+            $activeScope = $null
+        }
+        if ($mode -eq 'skip-importer' -and $indent -le $importersChildIndent) {
+            $mode = 'importers'
+        }
+        if ($mode -eq 'skip-root-section' -and $indent -le $rootSectionIndent) {
+            $mode = 'root-importer'
+        }
+        if ($mode -eq 'skip-top-section' -and $indent -eq 0) {
+            $mode = 'top'
+        }
+
+        if ($mode -eq 'skip-importer' -or $mode -eq 'skip-root-section' -or $mode -eq 'skip-top-section') {
+            continue
+        }
+
+        if ($trimmedStart -notmatch $kvPattern) {
+            if ($mode -eq 'pkg' -or $mode -eq 'deps') {
+                return (& $fail "unparseable-line-in-$mode")
+            }
+            continue
+        }
+        $rawKey = $Matches[1].Trim()
+        $rawVal = if ($null -ne $Matches[2]) { $Matches[2].Trim() } else { '' }
+        $key = ConvertFrom-ZhiyinYamlScalar $rawKey
+        if ($null -eq $key) {
+            if ($mode -eq 'pkg' -or $mode -eq 'deps') {
+                return (& $fail "unparseable-key-in-$mode")
+            }
+            continue
+        }
+        $valNoComment = if ($rawVal -and $rawVal -notmatch '^#') { $rawVal } else { '' }
+
+        switch ($mode) {
+            'top' {
+                if ($indent -ne 0) { continue }
+                if ($key -ceq 'importers') {
+                    if ($valNoComment) { return (& $fail 'unparseable-inline-importers-section') }
+                    $mode = 'importers'
+                    $importersIndent = $indent
+                    $importersChildIndent = -1
+                    $activeScope = 'importers'
+                } elseif ($key -ceq 'dependencies') {
+                    if ($valNoComment) { return (& $fail 'unparseable-inline-dependencies-section') }
+                    $mode = 'deps'
+                    $depsIndent = $indent
+                    $depKeyIndent = -1
+                    $activeScope = 'root-dependencies'
+                } else {
+                    $mode = 'skip-top-section'
+                }
+            }
+            'importers' {
+                if ($importersChildIndent -eq -1) { $importersChildIndent = $indent }
+                if ($indent -ne $importersChildIndent) {
+                    return (& $fail 'misaligned-importer-entry')
+                }
+                if ($key -ceq '.') {
+                    if ($valNoComment -eq '{}' -or $valNoComment -match '^\{\}\s+#') {
+                        $mode = 'skip-importer'
+                    } elseif ($valNoComment) {
+                        return (& $fail 'unparseable-inline-root-importer')
+                    } else {
+                        $mode = 'root-importer'
+                        $rootImporterIndent = $indent
+                        $rootSectionIndent = -1
+                    }
+                } else {
+                    $mode = 'skip-importer'
+                }
+            }
+            'root-importer' {
+                if ($rootSectionIndent -eq -1) { $rootSectionIndent = $indent }
+                if ($indent -ne $rootSectionIndent) {
+                    return (& $fail 'misaligned-root-importer-section')
+                }
+                if ($key -ceq 'dependencies') {
+                    if ($valNoComment -eq '{}' -or $valNoComment -match '^\{\}\s+#') {
+                        $mode = 'skip-root-section'
+                    } elseif ($valNoComment) {
+                        return (& $fail 'unparseable-inline-dependencies-section')
+                    } else {
+                        $mode = 'deps'
+                        $depsIndent = $indent
+                        $depKeyIndent = -1
+                    }
+                } else {
+                    $mode = 'skip-root-section'
+                }
+            }
+            'deps' {
+                if ($depKeyIndent -eq -1) { $depKeyIndent = $indent }
+                if ($indent -ne $depKeyIndent) {
+                    if ($indent -lt $depKeyIndent) {
+                        return (& $fail 'misaligned-dependency-entry')
+                    }
+                    # Nested field belonging to a non-target sibling dependency.
+                    continue
+                }
+                if ($key -ceq $PkgName) {
+                    $matchesFound++
+                    if ($matchesFound -gt 1) {
+                        return (& $fail 'duplicate-dependency-entry')
+                    }
+                    $matchedScope = $activeScope
+                    if ($valNoComment) {
+                        if ($activeScope -eq 'importers') {
+                            return (& $fail 'unparseable-inline-dependency-entry')
+                        }
+                        $scalarVal = ConvertFrom-ZhiyinYamlScalar $valNoComment
+                        if ($null -eq $scalarVal) {
+                            return (& $fail 'unparseable-inline-dependency-entry')
+                        }
+                        $specifier = $scalarVal
+                        $version = $scalarVal
+                        $specSeen = $true
+                        $verSeen = $true
+                        $inlineScalarMode = $true
+                    } else {
+                        $mode = 'pkg'
+                        $pkgIndent = $indent
+                        $fieldIndent = -1
+                    }
+                }
+            }
+            'pkg' {
+                if ($fieldIndent -eq -1) { $fieldIndent = $indent }
+                if ($indent -ne $fieldIndent) {
+                    return (& $fail 'unsupported-nested-or-misaligned-dependency-field')
+                }
+                if ($key -ceq 'specifier') {
+                    if ($specSeen) { return (& $fail 'duplicate-specifier-field') }
+                    $scalarVal = ConvertFrom-ZhiyinYamlScalar $valNoComment
+                    if ($null -eq $scalarVal) { return (& $fail 'unparseable-specifier-value') }
+                    $specifier = $scalarVal
+                    $specSeen = $true
+                } elseif ($key -ceq 'version') {
+                    if ($verSeen) { return (& $fail 'duplicate-version-field') }
+                    $scalarVal = ConvertFrom-ZhiyinYamlScalar $valNoComment
+                    if ($null -eq $scalarVal) { return (& $fail 'unparseable-version-value') }
+                    $version = $scalarVal
+                    $verSeen = $true
+                }
+            }
+        }
+    }
+
+    if ($matchesFound -eq 0) {
+        return (& $fail 'dependency-entry-not-found')
+    }
+    if (-not $inlineScalarMode -and (-not $specSeen -or -not $verSeen -or -not $specifier -or -not $version)) {
+        return (& $fail 'missing-specifier-or-version')
+    }
+    return [pscustomobject]@{
+        ok = $true
+        reason = $null
+        scope = $matchedScope
+        specifier = $specifier
+        version = $version
+    }
+}
+
 function Assert-ZhiyinDeployedState {
     param(
         [Parameter(Mandatory)][string]$ProfileDir,
@@ -378,13 +643,17 @@ function Assert-ZhiyinDeployedState {
             throw "Deployment verification failed: official CLI path requires lockfile at '$lockPath'."
         }
         $lockText = Read-ZhiyinTextUtf8 $lockPath
-        $escPkg = [regex]::Escape($PkgName)
-        if ($lockText -notmatch "(?m)^\s+$escPkg\s*:") {
-            throw "Deployment verification failed: '$PkgName' entry not found in '$lockPath'."
+        $lockRec = Get-ZhiyinPnpmLockDependencyRecord -LockText $lockText -PkgName $PkgName
+        if (-not $lockRec.ok) {
+            throw "Deployment verification failed: cannot reliably verify '$PkgName' dependency record in '$lockPath' ($($lockRec.reason))."
         }
-        $leafDir = Split-Path -Leaf $expectedNorm
-        if (-not $lockText.Contains($leafDir)) {
-            throw "Deployment verification failed: '$lockPath' does not reference target directory '$leafDir'."
+        $specTarget = Resolve-ZhiyinDepSpecTarget -DepSpec $lockRec.specifier -ProfileDir $ProfileDir
+        if (-not $specTarget -or ($specTarget.ToLowerInvariant() -ne $expectedNorm.ToLowerInvariant())) {
+            throw "Deployment verification failed: lockfile '$PkgName' specifier '$($lockRec.specifier)' resolves to '$specTarget', expected '$expectedNorm'."
+        }
+        $verTarget = Resolve-ZhiyinDepSpecTarget -DepSpec $lockRec.version -ProfileDir $ProfileDir
+        if (-not $verTarget -or ($verTarget.ToLowerInvariant() -ne $expectedNorm.ToLowerInvariant())) {
+            throw "Deployment verification failed: lockfile '$PkgName' version '$($lockRec.version)' resolves to '$verTarget', expected '$expectedNorm'."
         }
     }
 }
