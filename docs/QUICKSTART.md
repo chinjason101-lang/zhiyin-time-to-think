@@ -72,6 +72,8 @@ The installer follows these steps.
 
 #### Transaction recovery
 
+During an offline update, keep DSH NEXT closed and avoid editing the profile. The installer saves the starting configuration as `package.json.original`, moves the live file to `package.json.replaced` and verifies its contents before moving `package.json.next` into place. The live path can be briefly empty. If the files differ or a name is occupied, setup stops. Preserve all copies and compare them with the live profile before retrying. An occupied backup path can contain someone else's data.
+
 If setup stops, keep `transaction.json`, the failed staging and version directories, any unexpected occupants and all `.original`, `.withdrawn` and `.restore` files. Do not delete the target to force a retry. If `stopReason` says CLI termination could not be confirmed, automatic restoration was skipped. Confirm that DSH NEXT and the CLI process tree have stopped before taking any action.
 
 For `rollback-unverified` or `rollback-failed`, check `recoveryStatus.profile`, `.lockfile` and `.link` separately. A value of `restored` confirms a match, `failed` records a mismatch and `unverified` means the result could not be confirmed. A collision can leave the current data in place. A failed move may leave both versions in the transaction directory. Check `preservedPaths`, `rollbackIssues` and `manualRecoverySteps`. Verify backup hashes, ownership and the actual link target before restoring anything. Retry only when the profile, lockfile and link are consistent and any target collision is resolved. An old profile alone does not prove the old plugin is active.

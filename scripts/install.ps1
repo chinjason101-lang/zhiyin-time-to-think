@@ -133,8 +133,7 @@ try {
             throw "DSH NEXT official plugin-cli failed (exit $($cliResult.exitCode)): $($cliResult.stderr) $($cliResult.stdout)"
         }
     } else {
-        # Transactional fallback: update profiles/desktop/package.json (dependencies + dsh.profile.bundles) atomically.
-        $pkgObj = Read-ZhiyinJsonUtf8 $profilePkgPath
+        $pkgObj = Read-ZhiyinJsonUtf8 (Join-Path $txDir 'package.json.original')
         if ($null -eq $pkgObj.PSObject.Properties['dependencies'] -or -not $pkgObj.dependencies) {
             $pkgObj | Add-Member -NotePropertyName dependencies -NotePropertyValue ([pscustomobject]@{}) -Force
         }
@@ -161,7 +160,8 @@ try {
             $pkgObj.dsh.profile | Add-Member -NotePropertyName bundles -NotePropertyValue @($bundles)
         }
 
-        Set-ZhiyinOfflineProfile $profilePkgPath $pkgObj $originalPkgSha256
+        $state.phase = 'updating-offline-profile'; Save-Tx
+        Set-ZhiyinOfflineProfile $profilePkgPath $pkgObj $originalPkgSha256 $txDir
         $state.updatedProfile = $true; Save-Tx
 
         if ($SimulateRollbackFailure) {

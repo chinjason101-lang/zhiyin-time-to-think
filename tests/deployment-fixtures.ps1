@@ -22,6 +22,10 @@ function Write-Checkpoint($Path, $Content) {
     $stage = $tx.stageDir
     $dest = if ($tx.action -eq 'install') { $tx.stableDir } else { $tx.newStableDir }
     $ctx.destination = $dest
+    if ($tx.phase -eq 'updating-offline-profile' -and $fault -eq 'replaced' -and -not $ctx.hit) {
+        Write-Fixture (Join-Path (Split-Path -Parent $Path) 'package.json.replaced') 'foreign'
+        $ctx.hit = $true
+    }
     if ($tx.phase -eq 'staging' -and -not $tx.PSObject.Properties['directoryId'] -and $fault -eq 'stageLink') {
         $null = New-Item -ItemType Junction -Path $stage -Target $foreign
         $ctx.hit = $true
@@ -68,11 +72,21 @@ function Invoke-FixtureCli {
     }
     return [pscustomobject]@{ exitCode = 42; stderr = 'fixture failure'; stdout = '' }
 }
+# Return the real precheck hash, but edit the live profile just before the caller receives it.
+function Invoke-ProfileHash([string]$Path) {
+    $hash = & (Get-Command Get-ZhiyinFileSha256 -CommandType Function) $Path
+    if ($fault -eq 'profileRace' -and $Path -eq $manifest -and -not $ctx.hit) {
+        Write-Fixture $manifest '{"edit":"concurrent"}'
+        $ctx.hit = $true
+    }
+    return $hash
+}
+
 Set-Alias Write-ZhiyinTextUtf8 Write-Checkpoint
 Set-Alias Find-ZhiyinDshApp Get-FixtureHost
 Set-Alias Invoke-ZhiyinDshPluginCli Invoke-FixtureCli
 foreach ($action in 'install','upgrade') {
-    foreach ($fault in 'stageLink','file','occupied','targetLink','modified','extra','pin','late','running','locked','withdrawn') {
+    foreach ($fault in 'stageLink','file','occupied','targetLink','modified','extra','pin','late','profileRace','replaced','running','locked','withdrawn') {
         $ctx = @{ hit = $false; handle = $null }
         $box = Join-Path $Root ($action[0].ToString() + $fault)
         $env:DSH_HOME = $box
@@ -91,11 +105,15 @@ foreach ($action in 'install','upgrade') {
             $null = New-Item -ItemType Junction -Path "$desktop\node_modules\$pkg" -Target "$box\previous"
         }
         $offline = $fault -notin 'running','locked','withdrawn'
+        if ($fault -eq 'profileRace') { Set-Alias Get-ZhiyinFileSha256 Invoke-ProfileHash }
         $message = ''; $problem = ''
         try {
             $message = & "$repo\scripts\$action.ps1" -DshHome $box -SkipProcessCheck -OfflineFallback:$offline
         } catch { $problem = $_.Exception.Message }
-        finally { if ($ctx.handle) { $ctx.handle.Dispose() } }
+        finally {
+            if ($ctx.handle) { $ctx.handle.Dispose() }
+            if ($fault -eq 'profileRace') { Remove-Item -LiteralPath Alias:Get-ZhiyinFileSha256 }
+        }
         $dir = (Get-ChildItem "$box\video-v2\install-transactions" -Directory)[0].FullName
         Assert-Fixture ([IO.File]::Exists("$dir\transaction.json")) "no transaction. $problem"
         $result = [IO.File]::ReadAllText("$dir\transaction.json") | ConvertFrom-Json
@@ -114,7 +132,16 @@ foreach ($action in 'install','upgrade') {
                 elseif ($fault -eq 'withdrawn') { "$dir\package.json.withdrawn" }
                 else { "$foreign\index.mjs" }
         Assert-Fixture ([IO.File]::ReadAllText($kept) -ceq 'foreign') "foreign bytes changed at $kept"
-        if ($fault -eq 'running') {
+        if ($fault -in 'profileRace','replaced') {
+            $race = $fault -eq 'profileRace'
+            $live = if ($race) { '{"edit":"concurrent"}' } else { '{}' }
+            $displaced = if ($race) { $live } else { 'foreign' }
+            Assert-Fixture ([IO.File]::ReadAllText($manifest) -ceq $live) 'live profile lost'
+            Assert-Fixture ([IO.File]::ReadAllText("$dir\package.json.original") -ceq '{}') 'original profile lost'
+            Assert-Fixture ([IO.File]::ReadAllText("$dir\package.json.replaced") -ceq $displaced) 'displaced file lost'
+            Assert-Fixture ((Test-Path -LiteralPath "$dir\package.json.next") -and -not $result.updatedProfile) 'pending profile published'
+            Assert-Fixture ($result.profileRestored -eq (-not $race) -and $result.lockfileRestored -and $result.linkRestored) 'incorrect recovery status'
+        } elseif ($fault -eq 'running') {
             Assert-Fixture ($result.stopReason -and $result.manualRecoverySteps.Count -ge 3 -and $result.preservedPaths.Count -ge 5) 'missing stop guidance'
             Assert-Fixture ([IO.File]::ReadAllText($lock) -eq 'changed' -and $result.recoveryStatus.lockfile -eq 'unverified') 'unsafe rollback'
         } elseif (-not $offline) {

@@ -19,6 +19,6 @@ for (const shell of new Set(['powershell.exe', process.env.ZHIYIN_PWSH_PATH].fil
       });
       assert.equal(result.status, 0, result.error?.message || result.stderr);
       const cases = result.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
-      assert.equal(new Set(cases.map(row => row.action + '/' + row.fault)).size, 22);
+      assert.equal(new Set(cases.map(row => row.action + '/' + row.fault)).size, 26);
     });
 }

@@ -300,16 +300,33 @@ function Save-ZhiyinOriginal([string]$Path, [byte[]]$Bytes) {
     return Get-ZhiyinFileSha256 $Path
 }
 
-function Set-ZhiyinOfflineProfile([string]$Path, $Package, [string]$OriginalHash) {
-    $temp = Join-Path ([IO.Path]::GetDirectoryName($Path)) ('.zhiyin-' + [guid]::NewGuid().ToString('N') + '.tmp')
+function Set-ZhiyinOfflineProfile([string]$Path, $Package, [string]$OriginalHash, [string]$TxDir) {
+    $next = Join-Path $TxDir 'package.json.next'
+    $replaced = Join-Path $TxDir 'package.json.replaced'
     $text = ($Package | ConvertTo-Json -Depth 12) + [char]10
-    Write-ZhiyinNewFile $temp ([Text.UTF8Encoding]::new($false).GetBytes($text))
+    Write-ZhiyinNewFile $next ([Text.UTF8Encoding]::new($false).GetBytes($text))
     if (-not (Test-ZhiyinRegularFilePresent $Path) -or (Get-ZhiyinFileSha256 $Path) -ne $OriginalHash) {
-        throw "Profile changed during deployment. Preserve '$Path' and '$temp' for inspection."
+        throw "Profile changed before offline update: '$Path'."
     }
-    # The exclusive .original backup is already saved. Pass a real null string
-    # so File.Replace cannot overwrite a second, pre-existing backup.
-    [IO.File]::Replace($temp, $Path, [NullString]::Value, $false)
+
+    # The precheck cannot tell us which file we actually displace. Keep that
+    # file separate from both .original and the rollback-only .withdrawn.
+    [IO.File]::Move($Path, $replaced)
+    if (-not (Test-ZhiyinRegularFilePresent $replaced)) {
+        throw "Cannot verify the displaced profile at '$replaced'."
+    }
+    try {
+        if ((Get-ZhiyinFileSha256 $replaced) -ne $OriginalHash) {
+            throw "Profile changed during offline update. Preserve '$replaced'."
+        }
+        [IO.File]::Move($next, $Path)
+    } catch {
+        # Keep the actual bytes for inspection. Never replace a newer live file.
+        $failure = $_
+        try { [IO.File]::Copy($replaced, $Path, $false) }
+        catch { throw "Offline update failed ($failure). Could not return '$replaced' to '$Path' without overwriting data ($_)." }
+        throw $failure
+    }
 }
 
 function Initialize-ZhiyinDeployment {
@@ -379,6 +396,12 @@ function Invoke-ZhiyinRollback {
     $status = [ordered]@{ profile = 'unverified'; lockfile = 'unverified'; link = 'unverified' }
     $State.recoveryStatus = $status
     $State.rollbackVerified = $false
+    if ($State.phase -eq 'updating-offline-profile' -and -not $State.updatedProfile) {
+        $issues.Add("offline-profile-update-stopped:$($Failure.Exception.Message)")
+        $preserved.Add(@{ path=$TxDir; kind='transaction'; reason='Keep original, displaced and pending profile files.' })
+        $preserved.Add(@{ path=(Join-Path $ProfileDir 'package.json'); kind='unchecked'; reason='May contain a concurrent edit.' })
+        $steps.Add("Compare live package.json with package.json.original, package.json.replaced and package.json.next where present in '$TxDir'. Preserve concurrent edits and resolve any collisions before retrying.")
+    }
     $State.phase = 'rollback-unverified'
     $files = @(
         @{ component='profile'; name='package.json'; had=$true; bytes=$PkgBytes; hash=$State.originalPkgSha256 }

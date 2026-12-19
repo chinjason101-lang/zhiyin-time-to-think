@@ -191,7 +191,7 @@ try {
             throw "DSH NEXT official plugin-cli upgrade failed (exit $($cliResult.exitCode)): $($cliResult.stderr) $($cliResult.stdout)"
         }
     } else {
-        $pkgObj = Read-ZhiyinJsonUtf8 $profilePkgPath
+        $pkgObj = Read-ZhiyinJsonUtf8 (Join-Path $txDir 'package.json.original')
         $depSpec = "link:../../local-plugins/$pkgName/$targetFolderName"
         if ($null -eq $pkgObj.PSObject.Properties['dependencies'] -or -not $pkgObj.dependencies) {
             $pkgObj | Add-Member -NotePropertyName dependencies -NotePropertyValue ([pscustomobject]@{}) -Force
@@ -218,7 +218,8 @@ try {
             $pkgObj.dsh.profile | Add-Member -NotePropertyName bundles -NotePropertyValue @($bundles)
         }
 
-        Set-ZhiyinOfflineProfile $profilePkgPath $pkgObj $originalPkgSha256
+        $state.phase = 'updating-offline-profile'; Save-Tx
+        Set-ZhiyinOfflineProfile $profilePkgPath $pkgObj $originalPkgSha256 $txDir
         $state.updatedProfile = $true; Save-Tx
 
         $curBeforeSwitch = Get-ZhiyinLinkInfo $officialLink
