@@ -25,7 +25,7 @@ Not every AI client can install or run Zhiyin. Explicitly verify all three condi
 ## 2. Hard Safety & Authorization Boundaries
 
 ### Never Do (Hard Prohibitions)
-- **Never** modify Windows system proxy settings, system/network DNS, firewall rules, or global PowerShell execution policy (`Set-ExecutionPolicy`); always invoke scripts with per-process `-ExecutionPolicy Bypass`.
+- **Never** modify Windows system proxy settings, system/network DNS, firewall rules, Windows registry or system long-path settings (`LongPathsEnabled`), or global PowerShell execution policy (`Set-ExecutionPolicy`); always invoke scripts with per-process `-ExecutionPolicy Bypass`.
 - **Never** ask the user to paste Cloud ASR API Keys or site cookies into chat, **never** read or transmit `.dpapi` / cookie files, **never** auto-read browser cookies, and **never** write plaintext keys into `config.json`.
 - **Never** silently select among multiple `DSH_HOME` directories, **never** downgrade a newer version or overwrite an active internal production `1.0.0-rc.*` build (`-AllowRcMigration`), and **never** run `uninstall.ps1 -PurgeData` without explicit user authorization.
 - **Never** treat an environment with residual plugin registration (`installedSpec`, `registeredInBundles`, `hasLegacyCordisPatch`, or `entryReady`) whose version cannot be read as a clean first-time install.
@@ -199,6 +199,7 @@ Default Cloud ASR requires **no** prebuilt binaries. Only if the user explicitly
   powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -DshHome "<chosen>" -All
   ```
 - *(Omit `-DshHome "<chosen>"` only when a single unambiguous `DSH_HOME` exists; users in mainland China may add `-HfEndpoint "https://hf-mirror.com"`.)*
+- **Windows `MAX_PATH` (260-char) Troubleshooting**: On Windows without system long-path support enabled, `-SetupVenv` unpacks deep `torch==2.10.0` C++ headers (~161 chars under `<DSH_HOME>`). If `DSH_HOME` is deeply nested (~95+ chars) and `pip install` fails with `OSError: [Errno 2] No such file or directory`, recommend using a shorter `DSH_HOME` path (or let the user decide whether to manually enable Windows long paths themselves)—**never** automatically edit the Windows registry or system settings.
 - **Post-Setup Offline Readiness Check (`-VerifyOnly`)**:
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -DshHome "<chosen>" -VerifyOnly

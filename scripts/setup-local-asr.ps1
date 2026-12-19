@@ -224,33 +224,112 @@ if ($ConvertGguf) {
     }
     if (-not $ggufAlreadyValid) {
         Assert-DiskSpace (5GB) 'FP32 GGUF conversion output'
-        if (-not (Test-Path -LiteralPath (Join-Path $crispSourceDir 'models\convert-firered-asr-to-gguf.py') -PathType Leaf)) {
+        $isManagedCrispDir = -not [bool]$CrispAsrDir
+        $crispConvScript = Join-Path $crispSourceDir 'models\convert-firered-asr-to-gguf.py'
+
+        if ($isManagedCrispDir) {
             $gitExe = Find-ZhiyinTool -Name 'git.exe' -DshHome $DshHome
-            if (-not $gitExe) { throw 'git.exe is required to clone CrispASR (or pass -CrispAsrDir <path>)' }
+            if (-not $gitExe) { throw 'git.exe is required to clone or verify pinned CrispASR commit (or pass -CrispAsrDir <path>)' }
             $null = New-Item -ItemType Directory -Force -Path $sourceDir
+
             if ((Test-Path -LiteralPath $crispSourceDir) -and -not (Test-Path -LiteralPath (Join-Path $crispSourceDir '.git'))) {
                 $existingItems = @(Get-ChildItem -LiteralPath $crispSourceDir -Force -ErrorAction SilentlyContinue)
                 if ($existingItems.Count -eq 0) {
                     Remove-Item -LiteralPath $crispSourceDir -Force
                 } else {
-                    throw "Existing CrispASR directory is missing models\convert-firered-asr-to-gguf.py: $crispSourceDir"
+                    throw "Default managed CrispASR directory exists without Git metadata, so pinned commit $crispPinnedCommit cannot be verified without overwriting local files: $crispSourceDir. Clean or move it, or pass -CrispAsrDir '<path>' explicitly."
                 }
             }
+
             if (-not (Test-Path -LiteralPath (Join-Path $crispSourceDir '.git'))) {
                 Write-Host "Cloning CrispStrobe/CrispASR (MIT, pinned commit $crispPinnedCommit) for canonical tensor naming..." -ForegroundColor Cyan
-                & $gitExe clone $crispRepoUrl $crispSourceDir
-                if ($LASTEXITCODE -ne 0) { throw "git clone $crispRepoUrl failed" }
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    & $gitExe clone $crispRepoUrl $crispSourceDir
+                    $cloneCode = $LASTEXITCODE
+                } finally {
+                    $ErrorActionPreference = $prevEap
+                }
+                if ($cloneCode -ne 0) { throw "git clone $crispRepoUrl failed" }
             }
-            & $gitExe -C $crispSourceDir checkout $crispPinnedCommit
-            if ($LASTEXITCODE -ne 0) { throw "git checkout pinned CrispASR commit $crispPinnedCommit failed" }
-            $actualCrispHead = (& $gitExe -C $crispSourceDir rev-parse HEAD 2>$null).Trim()
+
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $dirtyStatus = @(& $gitExe -C $crispSourceDir status --porcelain 2>$null)
+                $statusCode = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            if ($statusCode -ne 0) {
+                throw "Failed to inspect Git status of managed CrispASR directory: $crispSourceDir"
+            }
+            if ($dirtyStatus.Count -gt 0) {
+                throw "Default managed CrispASR directory has uncommitted local changes; refusing to overwrite or switch commits automatically: $crispSourceDir. Resolve your local changes or pass -CrispAsrDir '<path>' explicitly."
+            }
+
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $headRaw = & $gitExe -C $crispSourceDir rev-parse HEAD 2>$null
+                $headCode = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            $actualCrispHead = if ($headCode -eq 0 -and $headRaw) { ([string]$headRaw).Trim() } else { '' }
+
+            if ($actualCrispHead -ne $crispPinnedCommit) {
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    & $gitExe -C $crispSourceDir cat-file -e "$crispPinnedCommit^{commit}" 2>$null
+                    $hasPinnedCommit = ($LASTEXITCODE -eq 0)
+                } finally {
+                    $ErrorActionPreference = $prevEap
+                }
+                if (-not $hasPinnedCommit) {
+                    Write-Host "Fetching pinned CrispASR commit $crispPinnedCommit from $crispRepoUrl ..." -ForegroundColor Cyan
+                    $prevEap = $ErrorActionPreference
+                    $ErrorActionPreference = 'Continue'
+                    try {
+                        & $gitExe -C $crispSourceDir fetch --no-tags $crispRepoUrl $crispPinnedCommit
+                        $fetchCode = $LASTEXITCODE
+                    } finally {
+                        $ErrorActionPreference = $prevEap
+                    }
+                    if ($fetchCode -ne 0) { throw "git fetch pinned CrispASR commit $crispPinnedCommit failed" }
+                }
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    & $gitExe -C $crispSourceDir checkout --detach $crispPinnedCommit
+                    $coCode = $LASTEXITCODE
+                } finally {
+                    $ErrorActionPreference = $prevEap
+                }
+                if ($coCode -ne 0) { throw "git checkout pinned CrispASR commit $crispPinnedCommit failed" }
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    $headRaw = & $gitExe -C $crispSourceDir rev-parse HEAD 2>$null
+                    $headCode = $LASTEXITCODE
+                } finally {
+                    $ErrorActionPreference = $prevEap
+                }
+                $actualCrispHead = if ($headCode -eq 0 -and $headRaw) { ([string]$headRaw).Trim() } else { '' }
+            }
             if ($actualCrispHead -ne $crispPinnedCommit) {
                 throw "CrispASR HEAD mismatch: expected $crispPinnedCommit, got $actualCrispHead"
             }
+        } else {
+            if (-not (Test-Path -LiteralPath $crispSourceDir -PathType Container)) {
+                throw "Explicitly specified -CrispAsrDir directory does not exist: $crispSourceDir"
+            }
         }
-        $crispConvScript = Join-Path $crispSourceDir 'models\convert-firered-asr-to-gguf.py'
+
         if (-not (Test-Path -LiteralPath $crispConvScript -PathType Leaf)) {
-            throw "CrispASR conversion script missing after checkout: $crispConvScript"
+            throw "CrispASR conversion script missing: $crispConvScript"
         }
         if ((Read-ZhiyinTextUtf8 $crispConvScript) -notmatch 'def\s+shorten_name\s*\(') {
             throw "CrispASR conversion script does not contain required shorten_name function: $crispConvScript"

@@ -8,6 +8,7 @@ Local ASR (`CrispASR` + `FireRedASR2-AED` FP32 GGUF + `FireRedVAD`) is **100% op
 - **Free Physical RAM**: **>= 9 GiB** available during inference (`requiredPhysicalGiB: 9` in `plugin/audio/gateway/config.json`)
 - **Disk Space**: ~12 GB free (4.73 GB PyTorch checkpoint + 4.73 GB FP32 GGUF + Python venv)
 - **Tools**: **Python 3.12 (64-bit)** (`winget install Python.Python.3.12`) and **Git** (`winget install Git.Git`)
+- **Windows Path Length (`MAX_PATH`, 260 chars)**: On Windows systems where long paths (`LongPathsEnabled`) are not enabled, installing `torch==2.10.0` into `<DSH_HOME>\video-v2\local-asr\venv\` unpacks deep C++ header paths (~161 characters below `<DSH_HOME>`). In real testing, a deeply nested `DSH_HOME` (~95+ characters) caused `pip install torch==2.10.0` to fail with `OSError: [Errno 2] No such file or directory`. Keep `DSH_HOME` at a short path (such as standard `C:\Users\<user>\.dsh` or `D:\DSH-Data`). Neither `setup-local-asr.ps1` nor an AI Agent will automatically modify Windows registry or system path-length settings; if you intentionally need a deeper path, evaluate enabling Windows long paths manually yourself.
 
 ## Target Directory Layout
 
@@ -33,7 +34,7 @@ Local ASR assets live outside the plugin version directory so plugin upgrades ne
 
 ## Option A: Guided One-Command Bootstrap (Avoid Duplicate ZIP Downloads)
 
-`scripts/setup-local-asr.ps1` auto-discovers your `DSH_HOME` (pass `-DshHome "<chosen>"` when multiple instances exist), checks free disk space, pins `CrispStrobe/CrispASR` at commit `fc2547e8609ba66b533eb7bf4aaa2a4f90dd795f`, verifies SHA-256 hashes during installation against `plugin/audio/gateway/model-verification.json`, preserves existing `bins`/`network` keys in `config.json` (UTF-8), and is resumable if interrupted. Choose the command matching whether you already downloaded the official Release ZIP:
+`scripts/setup-local-asr.ps1` auto-discovers your `DSH_HOME` (pass `-DshHome "<chosen>"` when multiple instances exist), checks free disk space, pins and verifies `CrispStrobe/CrispASR` at commit `fc2547e8609ba66b533eb7bf4aaa2a4f90dd795f` in the default managed `source\CrispASR` directory before GGUF conversion (refusing to overwrite uncommitted local changes, and never modifying a directory explicitly passed via `-CrispAsrDir`), verifies SHA-256 hashes during installation against `plugin/audio/gateway/model-verification.json`, preserves existing `bins`/`network` keys in `config.json` (UTF-8), and is resumable if interrupted. Choose the command matching whether you already downloaded the official Release ZIP:
 
 1. **Already downloaded & verified `zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip`** *(reuses your local ZIP via `-NativeZip` without re-downloading)*:
    ```powershell
