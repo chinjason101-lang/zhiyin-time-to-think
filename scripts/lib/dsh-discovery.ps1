@@ -23,7 +23,14 @@ function Write-ZhiyinTextUtf8([string]$Path, [string]$Content) {
 }
 
 function Get-ZhiyinFileSha256([string]$Path) {
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    # Windows PowerShell launched via another runtime may inherit a module path
+    # without Get-FileHash. Always surface read failures to the component verifier.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $fileStream = [IO.File]::OpenRead($Path)
+        try { return [BitConverter]::ToString($sha.ComputeHash($fileStream)).Replace('-', '').ToLowerInvariant() }
+        finally { $fileStream.Dispose() }
+    } finally { $sha.Dispose() }
 }
 
 function Normalize-ZhiyinPath([string]$Path) {
@@ -42,6 +49,12 @@ function Normalize-ZhiyinPath([string]$Path) {
         $full = $full.TrimEnd('\', '/')
     }
     return $full
+}
+
+# Windows path equality must not fold distinct Unicode spellings or ignorable characters.
+function Test-ZhiyinSamePath([string]$Left, [string]$Right) {
+    if (-not $Left -or -not $Right) { return $false }
+    return [string]::Equals((Normalize-ZhiyinPath $Left), (Normalize-ZhiyinPath $Right), [StringComparison]::OrdinalIgnoreCase)
 }
 
 function Test-ZhiyinPathPresent([string]$Path) {
@@ -270,41 +283,246 @@ function Assert-ZhiyinPython312x64 {
     return $fullPath
 }
 
-# A directory or reparse point at the lock path is neither a regular backup
-# source nor evidence that a previously absent file was restored to absence.
-function Test-ZhiyinLockfilePresent([string]$Path) {
-    try {
-        $attrs = [IO.File]::GetAttributes($Path)
-    } catch [IO.FileNotFoundException] {
-        return $false
-    } catch [IO.DirectoryNotFoundException] {
-        return $false
+# Missing and inaccessible paths have different meanings during rollback.
+function Get-ZhiyinPathAttributes([string]$Path) {
+    try { return [IO.File]::GetAttributes($Path) }
+    catch [IO.FileNotFoundException] { return $null }
+    catch [IO.DirectoryNotFoundException] { return $null }
+}
+
+function Write-ZhiyinNewFile([string]$Path, [byte[]]$Bytes) {
+    $stream = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
+    try { $stream.Write($Bytes, 0, $Bytes.Length) } finally { $stream.Dispose() }
+}
+
+function Save-ZhiyinOriginal([string]$Path, [byte[]]$Bytes) {
+    Write-ZhiyinNewFile $Path $Bytes
+    return Get-ZhiyinFileSha256 $Path
+}
+
+function Set-ZhiyinOfflineProfile([string]$Path, $Package, [string]$OriginalHash) {
+    $temp = Join-Path ([IO.Path]::GetDirectoryName($Path)) ('.zhiyin-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $text = ($Package | ConvertTo-Json -Depth 12) + [char]10
+    Write-ZhiyinNewFile $temp ([Text.UTF8Encoding]::new($false).GetBytes($text))
+    if (-not (Test-ZhiyinRegularFilePresent $Path) -or (Get-ZhiyinFileSha256 $Path) -ne $OriginalHash) {
+        throw "Profile changed during deployment. Preserve '$Path' and '$temp' for inspection."
     }
+    # The exclusive .original backup is already saved. Pass a real null string
+    # so File.Replace cannot overwrite a second, pre-existing backup.
+    [IO.File]::Replace($temp, $Path, [NullString]::Value, $false)
+}
+
+function Initialize-ZhiyinDeployment {
+    if (-not ('Zhiyin.Deployment' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'Deployment.cs') -ErrorAction Stop
+    }
+}
+
+function Test-ZhiyinRegularFilePresent([string]$Path) {
+    $attrs = Get-ZhiyinPathAttributes $Path
+    if ($null -eq $attrs) { return $false }
     if ($attrs -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
-        throw "Unexpected directory or link at lockfile path '$Path'. Inspect manually."
+        throw "Unexpected directory or link at '$Path'. Inspect manually."
     }
     return $true
 }
 
-function Restore-ZhiyinLockfile {
-    param([string]$Path, [string]$TxDir, [bool]$HadLockfile, [byte[]]$OriginalBytes, [string]$OriginalHash)
-    $present = Test-ZhiyinLockfilePresent $Path
-    $withdrawn = Join-Path $TxDir 'pnpm-lock.yaml.withdrawn'
-    if (-not $HadLockfile) {
-        # Never delete after a best-effort copy. Move without overwriting a prior withdrawal.
+function Test-ZhiyinLockfilePresent([string]$Path) {
+    return (Test-ZhiyinRegularFilePresent $Path)
+}
+
+function Restore-ZhiyinTransactionFile {
+    param([string]$Path, [string]$TxDir, [bool]$HadFile, [byte[]]$OriginalBytes, [string]$OriginalHash)
+    $present = Test-ZhiyinRegularFilePresent $Path
+    $name = [IO.Path]::GetFileName($Path)
+    $withdrawn = Join-Path $TxDir "$name.withdrawn"
+    if (-not $HadFile) {
         if ($present) { [IO.File]::Move($Path, $withdrawn) }
         return
     }
     if ($present -and (Get-ZhiyinFileSha256 $Path) -eq $OriginalHash) { return }
-    if ($present -and (Test-ZhiyinPathPresent $withdrawn)) {
-        throw "Cannot overwrite existing lockfile withdrawal '$withdrawn'."
+
+    # Prepare the original before touching the live file. File.Replace can silently
+    # replace an existing backup. Both Move calls below fail on an occupied name.
+    # If interrupted between moves, the transaction retains both versions.
+    $temp = Join-Path $TxDir "$name.restore"
+    Write-ZhiyinNewFile $temp $OriginalBytes
+    if ($present) { [IO.File]::Move($Path, $withdrawn) }
+    [IO.File]::Move($temp, $Path)
+}
+
+function Restore-ZhiyinLockfile {
+    param([string]$Path, [string]$TxDir, [bool]$HadLockfile, [byte[]]$OriginalBytes, [string]$OriginalHash)
+    Restore-ZhiyinTransactionFile $Path $TxDir $HadLockfile $OriginalBytes $OriginalHash
+}
+
+function Test-ZhiyinOldPlugin($State) {
+    $target = $State.oldTarget
+    $attrs = Get-ZhiyinPathAttributes $target
+    if (-not ($attrs -band [IO.FileAttributes]::Directory) -or ($attrs -band [IO.FileAttributes]::ReparsePoint)) {
+        return $false
     }
-    $temp = Join-Path ([IO.Path]::GetDirectoryName($Path)) ('.zhiyin-lock-rb-' + [guid]::NewGuid().ToString('N') + '.tmp')
-    [IO.File]::WriteAllBytes($temp, $OriginalBytes)
-    if ($present) {
-        [IO.File]::Replace($temp, $Path, $withdrawn, $false)
+    if ($State.oldHadEntry -and -not (Test-ZhiyinRegularFilePresent (Join-Path $target 'index.mjs'))) { return $false }
+    $manifest = Join-Path $target 'package.json'
+    if (-not (Test-ZhiyinRegularFilePresent $manifest)) { return $false }
+    return [string]::Equals(([string](Read-ZhiyinJsonUtf8 $manifest).version).Trim(), $State.fromVersion, [StringComparison]::Ordinal)
+}
+
+function Invoke-ZhiyinRollback {
+    param($State, [string]$TxDir, [string]$ProfileDir, [byte[]]$PkgBytes, [byte[]]$LockBytes, $Failure)
+    $upgrade = $State.action -eq 'upgrade'
+    $deployed = if ($upgrade) { $State.newStableDir } else { $State.stableDir }
+    $link = $State.officialLink
+    $issues = New-Object System.Collections.Generic.List[string]
+    $preserved = New-Object System.Collections.Generic.List[object]
+    $steps = New-Object System.Collections.Generic.List[string]
+    $status = [ordered]@{ profile = 'unverified'; lockfile = 'unverified'; link = 'unverified' }
+    $State.recoveryStatus = $status
+    $State.rollbackVerified = $false
+    $State.phase = 'rollback-unverified'
+    $files = @(
+        @{ component='profile'; name='package.json'; had=$true; bytes=$PkgBytes; hash=$State.originalPkgSha256 }
+        @{ component='lockfile'; name='pnpm-lock.yaml'; had=$State.hadLockfile; bytes=$LockBytes; hash=$State.originalLockSha256 }
+    )
+    $data = $Failure.Exception.Data
+    if ($data.Contains('ProcessTerminated') -and -not [bool]$data['ProcessTerminated']) {
+        $issues.Add('cli-process-not-confirmed-stopped')
+        $State.stopReason = "Could not confirm plugin-cli process tree termination: $($Failure.Exception.Message)"
+        $steps.Add("Do not restore, delete, or retry until plugin-cli and its children are confirmed stopped and DSH NEXT is closed.")
+        $steps.Add("Preserve '$TxDir' and inspect '$ProfileDir' and '$link' for concurrent changes before any manual recovery.")
+        $preserved.Add(@{ path=$TxDir; kind='transaction'; reason='Keep transaction.json and original backups.' })
+        foreach ($file in $files) {
+            $path = Join-Path $ProfileDir $file.name
+            $preserved.Add(@{ path=$path; kind='unchecked'; reason='CLI may still change this path.' })
+            if ($file.had) {
+                $backup = Join-Path $TxDir "$($file.name).original"
+                $preserved.Add(@{ path=$backup; kind='backup'; reason='Original before invoking CLI.' })
+                $steps.Add("Verify '$backup' against SHA-256 $($file.hash). Preserve current data before restoring '$path' if needed.")
+            } else {
+                $steps.Add("There was no original '$path'. Inspect and preserve any new file before deciding whether to withdraw it.")
+            }
+        }
+        $preserved.Add(@{ path=$link; kind='unchecked'; reason='CLI may still change the plugin entry.' })
+        $preserved.Add(@{ path=$deployed; kind='unchecked'; reason='Inspect the new package and its ownership.' })
+        if ($upgrade) {
+            $preserved.Add(@{ path=$State.oldTarget; kind='previous-plugin'; reason='Verify old version and entry.' })
+            $steps.Add("Check the original Junction target '$($State.oldTarget)' and version $($State.fromVersion) before repairing the link.")
+        }
+        $steps.Add("Retry only after confirming consistent profile, lockfile and link state and resolving any target collision without discarding foreign data.")
     } else {
-        [IO.File]::Move($temp, $Path)
+        # Only recreate the old Junction in an empty slot. Never remove a replacement.
+        if ($upgrade -and ($State.cliInvoked -or $State.switchStarted -or $State.switchedJunction)) {
+            try {
+                if ($null -eq (Get-ZhiyinPathAttributes $link)) {
+                    if (Test-ZhiyinOldPlugin $State) {
+                        $null = New-Item -ItemType Junction -Path $link -Target $State.oldTarget
+                    } else {
+                        $issues.Add('old-target-unverifiable-cannot-restore-link')
+                    }
+                }
+            } catch { $issues.Add("old-link-restore-failed:$($_.Exception.Message)") }
+        }
+
+        # Offline operations never own lockfile changes. Verify the original
+        # state below but leave any changes made by other writers untouched.
+        foreach ($file in $files) {
+            if (-not ($State.cliInvoked -or ($file.component -eq 'profile' -and $State.updatedProfile))) { continue }
+            $path = Join-Path $ProfileDir $file.name
+            try {
+                Restore-ZhiyinTransactionFile $path $TxDir $file.had $file.bytes $file.hash
+            } catch {
+                $issues.Add("$($file.name)-restore-failed:$($_.Exception.Message)")
+                $preserved.Add(@{ path=$path; kind='unchecked'; reason='Inspect live data and transaction copies.' })
+                $steps.Add("Preserve '$path' and all '$($file.name).*' files in '$TxDir'. Inspect collisions and any .withdrawn or .restore files before proceeding.")
+            }
+        }
+
+        # Independently observe each final state, even when a prior read failed.
+        foreach ($file in $files) {
+            $path = Join-Path $ProfileDir $file.name
+            try {
+                $attrs = Get-ZhiyinPathAttributes $path
+                $ok = $false
+                if ($null -eq $attrs) {
+                    $ok = -not $file.had
+                } elseif ($file.had -and -not ($attrs -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint))) {
+                    $observedHash = Get-ZhiyinFileSha256 $path
+                    if (-not $observedHash) { throw "Could not hash '$path'." }
+                    $ok = $observedHash -eq $file.hash
+                }
+                $status[$file.component] = if ($ok) { 'restored' } else { 'failed' }
+                if (-not $ok) {
+                    if ($file.had) { $issues.Add("$($file.name)-sha256-mismatch-or-missing") }
+                    else { $issues.Add('unexpected-pnpm-lock.yaml-remained') }
+                }
+            } catch {
+                $issues.Add("$($file.name)-verification-failed:$($_.Exception.Message)")
+            }
+            if ($status[$file.component] -ne 'restored') {
+                if ($file.had) {
+                    $steps.Add("Verify '$path' manually. Preserve existing data before restoring from '$(Join-Path $TxDir ($file.name + '.original'))'.")
+                } else {
+                    $steps.Add("Inspect unexpected lockfile path '$path' manually. No lockfile existed before this transaction.")
+                }
+            }
+        }
+
+        try {
+            $present = $null -ne (Get-ZhiyinPathAttributes $link)
+            $linkOk = -not $upgrade -and -not $present
+            if ($present) {
+                $current = Get-ZhiyinLinkInfo $link
+                if (-not $current.exists) { throw "Cannot inspect '$link'." }
+                $isJunction = $current.isDirectory -and $current.isReparsePoint -and $current.linkType -ceq 'Junction'
+                if ($upgrade -and $isJunction -and (Test-ZhiyinSamePath $current.targetFullPath $State.oldTarget)) {
+                    $linkOk = Test-ZhiyinOldPlugin $State
+                    if (-not $linkOk) { $issues.Add('restored-plugin-target-invalid') }
+                } else {
+                    $issues.Add('unowned-official-link-preserved')
+                    if (-not $current.isDirectory -or -not $current.isReparsePoint) {
+                        $kind = 'non-link-occupant'
+                        $issues.Add('unknown-occupant-at-official-link')
+                    } elseif (-not $isJunction) {
+                        $kind = if ($current.linkType) { $current.linkType } else { 'unknown-reparse-point' }
+                        $issues.Add("non-junction-link-preserved:$kind")
+                    } else {
+                        $kind = 'Junction'
+                        $issues.Add('unverifiable-junction-preserved')
+                    }
+                    $preserved.Add(@{ path=$link; kind=$kind; target=$current.targetFullPath; reason='Ownership cannot be proven.' })
+                }
+            }
+            $status.link = if ($linkOk) { 'restored' } else { 'failed' }
+            if (-not $linkOk) {
+                if ($upgrade) { $issues.Add('restored-link-mismatch') }
+                else { $issues.Add('official-link-remained') }
+            }
+        } catch {
+            $issues.Add("official-link-inspect-failed:$($_.Exception.Message)")
+        }
+        if ($status.link -ne 'restored') {
+            $steps.Add("Inspect '$link' and its target manually. Do not remove or replace an unverified occupant.")
+            if ($upgrade) { $steps.Add("Verify '$($State.oldTarget)' and version $($State.fromVersion) before recreating the old Junction if needed.") }
+        }
+
+        foreach ($dir in @($State.stageDir, $deployed)) {
+            try {
+                if ($null -eq (Get-ZhiyinPathAttributes $dir)) { continue }
+            } catch { $issues.Add("directory-inspection-failed:$($_.Exception.Message)") }
+            $issues.Add('staging-dir-preserved-manual-cleanup-required')
+            $preserved.Add(@{ path=$dir; kind='staging-directory'; reason='Directory or occupant preserved. Ownership not established.' })
+            $steps.Add("Inspect '$dir' manually before retrying. Preserve any foreign or concurrently placed data.")
+        }
+    }
+    $State.profileRestored = $status.profile -eq 'restored'
+    $State.lockfileRestored = $status.lockfile -eq 'restored'
+    $State.linkRestored = $status.link -eq 'restored'
+    $State.rollbackIssues = $issues.ToArray()
+    $State.preservedPaths = $preserved.ToArray()
+    $State.manualRecoverySteps = $steps.ToArray()
+    if ($issues.Count -eq 0 -and $State.profileRestored -and $State.lockfileRestored -and $State.linkRestored) {
+        $State.rollbackVerified = $true
+        $State.phase = 'rolled-back'
     }
 }
 
@@ -525,7 +743,7 @@ function Assert-ZhiyinDeployedState {
         $actualKind = if (-not $linkInfo.exists) { 'missing' } elseif (-not $linkInfo.isReparsePoint) { 'plain-directory' } elseif ($linkInfo.linkType) { $linkInfo.linkType } else { 'unknown-reparse-point' }
         throw "Deployment verification failed: official entry '$OfficialLink' is '$actualKind', expected Junction targeting '$expectedNorm'."
     }
-    if (-not $linkInfo.targetFullPath -or ($linkInfo.targetFullPath.ToLowerInvariant() -ne $expectedNorm.ToLowerInvariant())) {
+    if (-not $linkInfo.targetFullPath -or -not (Test-ZhiyinSamePath $linkInfo.targetFullPath $expectedNorm)) {
         throw "Deployment verification failed: Junction '$OfficialLink' targets '$($linkInfo.targetFullPath)', expected '$expectedNorm'."
     }
     if (-not $linkInfo.targetExists -or -not $linkInfo.targetIsDirectory -or $linkInfo.targetIsReparsePoint) {
@@ -580,27 +798,34 @@ function Assert-ZhiyinDeployedState {
         throw "Deployment verification failed: '$PkgName' is missing from profile dependencies."
     }
     $depTarget = Resolve-ZhiyinDepSpecTarget -DepSpec $depSpec -ProfileDir $ProfileDir
-    if (-not $depTarget -or ($depTarget.ToLowerInvariant() -ne $expectedNorm.ToLowerInvariant())) {
+    if (-not $depTarget -or -not (Test-ZhiyinSamePath $depTarget $expectedNorm)) {
         throw "Deployment verification failed: dependency '$PkgName': '$depSpec' resolves to '$depTarget', expected '$expectedNorm'."
     }
 
     if ($RequireLockfile) {
-        $lockPath = Join-Path $ProfileDir 'pnpm-lock.yaml'
-        if (-not (Test-ZhiyinLockfilePresent $lockPath)) {
-            throw "Deployment verification failed: official CLI path requires lockfile at '$lockPath'."
-        }
-        $lockText = Read-ZhiyinTextUtf8 $lockPath
-        $lockRec = Get-ZhiyinPnpmLockDependencyRecord -LockText $lockText -PkgName $PkgName
-        if (-not $lockRec.ok) {
-            throw "Deployment verification failed: cannot reliably verify '$PkgName' dependency record in '$lockPath' ($($lockRec.reason))."
-        }
-        $specTarget = Resolve-ZhiyinDepSpecTarget -DepSpec $lockRec.specifier -ProfileDir $ProfileDir
-        if (-not $specTarget -or ($specTarget.ToLowerInvariant() -ne $expectedNorm.ToLowerInvariant())) {
-            throw "Deployment verification failed: lockfile '$PkgName' specifier '$($lockRec.specifier)' resolves to '$specTarget', expected '$expectedNorm'."
-        }
-        $verTarget = Resolve-ZhiyinDepSpecTarget -DepSpec $lockRec.version -ProfileDir $ProfileDir
-        if (-not $verTarget -or ($verTarget.ToLowerInvariant() -ne $expectedNorm.ToLowerInvariant())) {
-            throw "Deployment verification failed: lockfile '$PkgName' version '$($lockRec.version)' resolves to '$verTarget', expected '$expectedNorm'."
+        Assert-ZhiyinLockfileTarget $ProfileDir $PkgName $expectedNorm
+    }
+}
+
+function Assert-ZhiyinLockfileTarget {
+    param(
+        [Parameter(Mandatory)][string]$ProfileDir,
+        [Parameter(Mandatory)][string]$PkgName,
+        [Parameter(Mandatory)][string]$ExpectedTargetDir
+    )
+    $lockPath = Join-Path $ProfileDir 'pnpm-lock.yaml'
+    if (-not (Test-ZhiyinLockfilePresent $lockPath)) {
+        throw "Deployment verification failed: official CLI path requires lockfile at '$lockPath'."
+    }
+    $lockText = Read-ZhiyinTextUtf8 $lockPath
+    $lockRec = Get-ZhiyinPnpmLockDependencyRecord -LockText $lockText -PkgName $PkgName
+    if (-not $lockRec.ok) {
+        throw "Deployment verification failed: cannot reliably verify '$PkgName' dependency record in '$lockPath' ($($lockRec.reason))."
+    }
+    foreach ($field in 'specifier', 'version') {
+        $target = Resolve-ZhiyinDepSpecTarget -DepSpec $lockRec.$field -ProfileDir $ProfileDir
+        if (-not $target -or -not (Test-ZhiyinSamePath $target $ExpectedTargetDir)) {
+            throw "Deployment verification failed: lockfile '$PkgName' $field '$($lockRec.$field)' resolves to '$target', expected '$ExpectedTargetDir'."
         }
     }
 }
@@ -704,7 +929,7 @@ function Get-ZhiyinDshAppFromRegistry {
 
 function Find-ZhiyinDshHomeCandidates {
     $candidates = @()
-    $seen = @{}
+    $seen = [Collections.Generic.Dictionary[string,bool]]::new([StringComparer]::OrdinalIgnoreCase)
 
     $rawList = @()
     if ($env:DSH_HOME) { $rawList += [pscustomobject]@{ path = $env:DSH_HOME; source = 'env:DSH_HOME' } }
@@ -743,7 +968,7 @@ function Find-ZhiyinDshHomeCandidates {
         if (-not $item.path) { continue }
         if (-not (Test-ZhiyinDshHome $item.path)) { continue }
         $full = [IO.Path]::GetFullPath($item.path)
-        $key = $full.ToLowerInvariant()
+        $key = Normalize-ZhiyinPath $full
         if (-not $seen.ContainsKey($key)) {
             $seen[$key] = $true
             $candidates += [pscustomobject]@{ path = $full; source = $item.source }

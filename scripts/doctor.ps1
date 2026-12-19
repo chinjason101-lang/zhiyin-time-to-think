@@ -62,7 +62,7 @@ $profileFound = [bool]($profilePkg -and (Test-Path -LiteralPath $profilePkg -Pat
 $installedSpec = $null
 $installedVersion = $null
 $registeredInBundles = $false
-$registeredInLockfile = $false
+$lockfileStatus = 'unverified'
 $hasLegacyCordisPatch = $false
 
 if ($profileFound) {
@@ -77,13 +77,6 @@ if ($profileFound) {
             $registeredInBundles = (@($pkg.dsh.profile.bundles) -contains 'dsh-video-v2')
         }
     } catch {}
-    $lockPath = Join-Path $resolvedHome 'profiles\desktop\pnpm-lock.yaml'
-    if (Test-Path -LiteralPath $lockPath -PathType Leaf) {
-        try {
-            $lockText = Read-ZhiyinTextUtf8 $lockPath
-            $registeredInLockfile = ($lockText -match '(?m)^\s+dsh-video-v2:')
-        } catch {}
-    }
     $cordisPatchPath = Join-Path $resolvedHome 'profiles\desktop\cordis.patch.yml'
     if (Test-Path -LiteralPath $cordisPatchPath -PathType Leaf) {
         try {
@@ -101,16 +94,26 @@ if ($junctionPath -and (Test-Path -LiteralPath (Join-Path $junctionPath 'package
         $installedVersion = [string](Read-ZhiyinJsonUtf8 (Join-Path $junctionPath 'package.json')).version
     } catch {}
 }
+$link = if ($junctionPath) { Get-ZhiyinLinkInfo $junctionPath } else { $null }
 if ($entryReady) {
+    $entryDir = if ($link.targetFullPath) { $link.targetFullPath } else { $junctionPath }
+    $installedEntryReal = Join-Path $entryDir 'index.mjs'
+}
+if ($profileFound) {
+    # Offline fallback deliberately leaves the lockfile untouched. Keep activation independent.
     try {
-        $jItem = Get-Item -LiteralPath $junctionPath -Force -ErrorAction SilentlyContinue
-        $jTarget = if ($jItem -and ($jItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $null -ne $jItem.PSObject.Properties['Target'] -and $jItem.Target) {
-            if ($jItem.Target -is [array]) { [string]$jItem.Target[0] } else { [string]$jItem.Target }
-        } else {
-            $junctionPath
+        $profileDir = Split-Path -Parent $profilePkg
+        if (-not (Test-ZhiyinLockfilePresent (Join-Path $profileDir 'pnpm-lock.yaml'))) {
+            $lockfileStatus = 'absent'
+        } elseif ($installedSpec -and $link.isDirectory -and $link.linkType -ceq 'Junction' -and
+                  $link.targetIsDirectory -and -not $link.targetIsReparsePoint) {
+            $depTarget = Resolve-ZhiyinDepSpecTarget $installedSpec $profileDir
+            if ($depTarget -and (Test-ZhiyinSamePath $depTarget $link.targetFullPath)) {
+                Assert-ZhiyinLockfileTarget $profileDir 'dsh-video-v2' $link.targetFullPath
+                $lockfileStatus = 'verified'
+            }
         }
-        $installedEntryReal = [IO.Path]::GetFullPath((Join-Path $jTarget 'index.mjs'))
-    } catch {}
+    } catch { $lockfileStatus = 'unverified' }
 }
 
 $dataRoot = if ($resolvedHome) { Join-Path $resolvedHome 'video-v2' } else { $null }
@@ -180,7 +183,7 @@ if ($dataRoot) {
                 $exeValid = $false
                 if ($rtHostExe -and $procExe) {
                     try {
-                        $exeValid = ([IO.Path]::GetFullPath($procExe).ToLowerInvariant() -eq [IO.Path]::GetFullPath($rtHostExe).ToLowerInvariant())
+                        $exeValid = Test-ZhiyinSamePath $procExe $rtHostExe
                     } catch { $exeValid = $false }
                     if (-not $exeValid) { $pidCheckDetail = 'process-exe-mismatch' }
                 } else {
@@ -201,8 +204,7 @@ if ($dataRoot) {
             $entryMatchesInstalled = $true
             if ($installedEntryReal -and $rtEntry) {
                 try {
-                    $rtEntryReal = [IO.Path]::GetFullPath($rtEntry)
-                    $entryMatchesInstalled = ($rtEntryReal.ToLowerInvariant() -eq $installedEntryReal.ToLowerInvariant())
+                    $entryMatchesInstalled = Test-ZhiyinSamePath $rtEntry $installedEntryReal
                 } catch { $entryMatchesInstalled = $false }
             }
 
@@ -312,7 +314,8 @@ $report = [ordered]@{
     persistence = [ordered]@{
         entryReady = $entryReady
         registeredInBundles = $registeredInBundles
-        registeredInLockfile = $registeredInLockfile
+        registeredInLockfile = ($lockfileStatus -eq 'verified')
+        lockfileStatus = $lockfileStatus
         hasLegacyCordisPatch = $hasLegacyCordisPatch
         activationReady = $bundleActivationReady
         bundleMaintenanceReady = $bundleMaintenanceReady
@@ -373,7 +376,8 @@ if ($homeInfo.ambiguous) {
 Write-Host ("DSH NEXT App    : " + $(if ($dshApp) { "OK ($($dshApp.version)) $($dshApp.exe)" } else { 'Not auto-detected (offline fallback installer available)' }))
 Write-Host ("DSH Profile     : " + $(if ($profileFound) { 'OK' } else { 'NOT FOUND' }))
 Write-Host ("Installed Plugin: " + $(if ($installedVersion) { "$installedVersion ($installedSpec)" } else { 'Not installed' }))
-Write-Host ("Bundle Persist  : " + $(if ($bundleActivationReady) { "OK (bundles=$registeredInBundles, lockfile=$registeredInLockfile)" } else { "Not activated (bundles=$registeredInBundles, entry=$entryReady)" }))
+Write-Host ("Bundle Persist  : " + $(if ($bundleActivationReady) { "Active (bundles=$registeredInBundles)" } else { "Not activated (bundles=$registeredInBundles, entry=$entryReady)" }))
+Write-Host ("CLI Lockfile    : $lockfileStatus (required only for dsh-plugin-cli)")
 Write-Host ("Live Host Load  : " + $(if ($runtimeLoaded) { "VERIFIED (v$($runtimeInfo.version), $($runtimeInfo.registeredToolsCount)/9 tools, route=$($runtimeInfo.effective), pid=$($runtimeInfo.pid))" } elseif ($runtimeInfo) { "STALE/UNVERIFIED ($runtimeStaleReason; recorded=v$($runtimeInfo.version), installed=v$installedVersion, pid=$($runtimeInfo.pid))" } else { 'Not yet loaded (start DSH NEXT Desktop to verify)' }))
 if ($report.isLegacyRc) {
     Write-Warning "Detected legacy internal RC ($installedVersion). In SemVer 2.0.0, 1.0.0-beta.1 sorts lower than 1.0.0-rc.*. Do not overwrite an active personal RC installation unless you explicitly pass -AllowRcMigration."
