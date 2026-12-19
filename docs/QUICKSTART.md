@@ -21,7 +21,7 @@ This guide walks you through installing and configuring **Zhiyin · Time to Thin
 >
 > **Do I need Git?** Git is only required if you clone the repository with `git clone` below (or later install Optional Local ASR). Downloading the official source ZIP does **not** require Git.
 >
-> **Already have portable FFmpeg / yt-dlp outside `PATH` or need a local loopback proxy?** Configure `<DSH_HOME>\video-v2\config.json` **before** launching DSH NEXT for the first time (see Step 7)—if changed while DSH NEXT is already running, restart DSH NEXT so the plugin reloads those settings.
+> **Already have portable FFmpeg / yt-dlp outside `PATH` or need a local loopback proxy?** First launch DSH NEXT Desktop once to initialize its data directory (`profiles\desktop\package.json`) and quit it, then configure `<DSH_HOME>\video-v2\config.json` **before** installing and loading Zhiyin for the first time (see Step 7)—if changed after the plugin is already loaded, restart DSH NEXT so those settings take effect.
 
 ---
 
@@ -53,6 +53,8 @@ powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
 
 ## Step 4: Install Persistently into DSH NEXT Desktop
 
+> **Legacy `dsh-video-storyboard` conflict notice (read before installing)**: Zhiyin's `plugin/cordis.patch.yml` requests disabling an earlier `dsh-video-storyboard` bundle registration if one is present, to avoid tool collisions. This is safely ignored when `dsh-video-storyboard` is not installed.
+
 ### Option A: Official Script Installer (Recommended for External Agents & CLI)
 
 **Quit DSH NEXT Desktop completely** before running:
@@ -62,16 +64,17 @@ powershell -ExecutionPolicy Bypass -File scripts/install.ps1
 ```
 
 What the installer does:
-1. Copies the self-contained `plugin/` bundle (including full `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `MODIFICATIONS.md`, `LICENSING_FAQ.md`, and `licenses/`) into `<DSH_HOME>\local-plugins\dsh-video-v2\1.0.0-beta.1\`.
-2. Backs up `profiles\desktop\package.json` and `pnpm-lock.yaml` (recording original SHA-256 hashes) under `<DSH_HOME>\video-v2\install-transactions\` **before** invoking `plugin-cli`.
-3. Registers `dsh-video-v2` via **DSH NEXT's official `plugin-cli.js` / bundled `pnpm`** (`dependencies` + `dsh.profile.bundles` + `pnpm-lock.yaml` + `node_modules\dsh-video-v2`), so the plugin persists cleanly across restarts and future DSH Market installs—without manually editing `cordis.patch.yml`. *(Notice: `plugin/cordis.patch.yml` requests disabling an earlier `dsh-video-storyboard` registration if present to avoid tool collisions; ignored safely when not installed.)*
-4. On failure or CLI timeout, terminates the CLI process tree, restores backups and link state, and verifies hashes/targets before marking `rolled-back`; if rollback cannot be verified, the transaction directory and evidence are preserved for inspection rather than silently ignored.
+1. Checks that `profiles\desktop\node_modules\dsh-video-v2` and the target version folder `<DSH_HOME>\local-plugins\dsh-video-v2\1.0.0-beta.1\` do not already exist (stops cleanly without deleting existing directories on conflict), then copies the self-contained `plugin/` bundle (including full `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `MODIFICATIONS.md`, `LICENSING_FAQ.md`, and `licenses/`).
+2. Backs up `profiles\desktop\package.json` and `pnpm-lock.yaml` (recording original SHA-256 hashes and whether a lockfile existed) under `<DSH_HOME>\video-v2\install-transactions\` **before** invoking `plugin-cli`.
+3. Registers `dsh-video-v2` via **DSH NEXT's official `plugin-cli.js` / bundled `pnpm`** (`method=dsh-plugin-cli`: updates `dependencies`, `dsh.profile.bundles`, `pnpm-lock.yaml`, and `node_modules\dsh-video-v2`).
+   - **Offline fallback boundary (`method=transactional-fallback`)**: If DSH NEXT's official `plugin-cli` is not detected—or if you pass `-OfflineFallback`—`install.ps1` / `upgrade.ps1` transactionally updates `profiles\desktop\package.json` (`dependencies` + `dsh.profile.bundles`) and creates the `Junction` without creating or modifying `pnpm-lock.yaml`. Accordingly, `doctor.ps1`'s `persistence.registeredInLockfile` applies only to the official `dsh-plugin-cli` path.
+4. On failure or CLI timeout, terminates the CLI process tree, restores backups and link state while **never deleting objects whose ownership cannot be proven**, and verifies hashes/targets before marking `rolled-back`; if rollback cannot be verified, the transaction directory and evidence are preserved for inspection rather than silently ignored.
 
 ### Option B: DSH Native `install_bundle` (Directly Inside DSH NEXT)
 
 Because `plugin/` declares `"dsh": { "bundle": { "patch": "./cordis.patch.yml", "platforms": ["win32"] } }` and ships its own complete mixed-license notices plus self-contained maintenance scripts (`plugin/scripts/open-settings.ps1` and `plugin/scripts/recover-task.ps1`), DSH NEXT's native `install_bundle` can install `plugin/` directly (using the verified local `<repo>\plugin` path, or after official publication `github:chinjason101-lang/zhiyin-time-to-think#v1.0.0-beta.1&path:plugin`). Always run Step 3 `doctor.ps1` first (never bypassing RC protection or multi-`DSH_HOME` confirmation), **confirm the currently running DSH NEXT instance uses your chosen `DSH_HOME`**, restart DSH NEXT, and re-run Step 5 `doctor.ps1`. After native installation, run settings or recovery with explicit `-DshHome "<chosen>"` when multiple instances exist: `<DSH_HOME>\profiles\desktop\node_modules\dsh-video-v2\scripts\open-settings.ps1 -DshHome "<chosen>"`.
 
-> **Upgrading from an internal `1.0.0-rc.*` build?** Because SemVer 2.0.0 sorts `1.0.0-beta.1` lower than `1.0.0-rc.13.7`, the scripts refuse to overwrite an existing `1.0.0-rc.*` installation by default. Pass `-AllowRcMigration` to `scripts/upgrade.ps1` only if you intentionally want to migrate.
+> **Upgrading from an existing install or internal `1.0.0-rc.*` build?** `scripts/upgrade.ps1` only performs automatic upgrades when the existing entry is a verified `Junction` pointing to a real readable directory, the target version directory does not already exist, and the SemVer 2.0.0 direction is safe (refuses automatic downgrade of newer versions or overwrite of incomparable version strings). Plain physical directories, unsupported/unverifiable link targets, and target folder conflicts stop safely **before** modifying any files or registrations. Because SemVer 2.0.0 sorts `1.0.0-beta.1` lower than `1.0.0-rc.13.7`, pass `-AllowRcMigration` only for intentional RC migration, or `-ForceSameVersion` only for authorized same-version repair.
 
 ---
 
@@ -84,6 +87,13 @@ powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
 ```
 
 Confirm **Live Host Load** prints `VERIFIED (v1.0.0-beta.1, 9/9 tools, ...)`. `doctor.ps1` checks that `runtime.json` belongs to a live DSH host process (guarding against stale files and Windows PID reuse) and matches the installed plugin version and path. *(If you also run an optional chat smoke check such as `video_help` or `video_status` inside DSH NEXT, it incurs no ASR transcription cost, though it may use your selected chat LLM's token quota.)*
+
+> **Distinguish five readiness levels**:
+> 1. **Persistent registration** (`persistence.entryReady`, `persistence.registeredInBundles`, `installedVersion`, `installedSpec`; `registeredInLockfile` applies only to `method=dsh-plugin-cli`, not `transactional-fallback`).
+> 2. **Component files detected** (`doctor.ps1` `localAsrOptional` checks only file presence and GGUF byte length—not full GGUF hash or live runtime).
+> 3. **Offline `-VerifyOnly` check** (`setup-local-asr.ps1 -VerifyOnly` re-hashes the 4 native binaries, checks GGUF byte length, and checks presence of VAD/tokenizer/source/venv; it does not re-hash the 4.73 GB GGUF or run inference).
+> 4. **Live host load** (`doctor.ps1 -Json` `runtimeLoaded == true`, matching version/entry/9 tools, and for Local ASR `runtime.localAsrReady == true`).
+> 5. **Actual inference success** (requires running a real transcription task).
 
 ---
 
@@ -120,7 +130,7 @@ powershell -ExecutionPolicy Bypass -File scripts/open-settings.ps1
 
 ## Step 7: Optional Network & Tool Configuration (`config.json`)
 
-> **When Changes Take Effect / 配置生效时机**: `bins`, `network` (optional proxy), and `localAsr` settings in `<DSH_HOME>\video-v2\config.json` are read when the plugin loads. Configure them **before** starting DSH NEXT whenever possible; if you edit `config.json` while DSH NEXT is already running, **restart DSH NEXT Desktop** and run `scripts/doctor.ps1 -Json` to confirm `runtime.networkMode`, `runtime.localAsrReady`, and tool paths took effect. (Cloud ASR credentials and daily budget are read dynamically and do not require a restart.)
+> **When Changes Take Effect / 配置生效时机**: `bins`, `network` (optional proxy), and `localAsr` settings in `<DSH_HOME>\video-v2\config.json` are read when the plugin loads. After initializing DSH NEXT's data directory once, write any needed `config.json` settings **before** loading Zhiyin for the first time; if you edit `config.json` while DSH NEXT is already running, **restart DSH NEXT Desktop** and run `scripts/doctor.ps1 -Json` to confirm `runtime.networkMode`, `runtime.localAsrReady`, and tool paths took effect. (Cloud ASR credentials and daily budget are read dynamically and do not require a restart.)
 
 Use only the block you actually need (do **not** copy `"proxyPort": 7897` unless you really need a local loopback proxy):
 

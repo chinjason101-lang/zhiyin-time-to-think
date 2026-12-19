@@ -1,7 +1,7 @@
 # AGENTS.md — AI Agent Project Identification & Assisted Installation Guide
 
 **Project**: **Zhiyin · Time to Think**（知音 · Time to Think, internal package `dsh-video-v2`）  
-**Purpose**: Audio-first, visual-on-demand, evidence-grounded video understanding plugin for **DSH NEXT Desktop** (requires only the DSH NEXT Desktop host; no extra memory, persona, or private plugins needed).  
+**Purpose**: Audio-first, visual-on-demand, evidence-grounded video understanding plugin for **DSH NEXT Desktop** (requires only the DSH NEXT Desktop host; no extra memory, persona, or private plugins needed).
 **Official GitHub Repository**: `https://github.com/chinjason101-lang/zhiyin-time-to-think`  
 **Candidate Version**: `v1.0.0-beta.1` (Public Beta release candidate; **Source Available under `SUL-1.0`**, not an OSI-approved Open Source license; third-party modules retain `Apache-2.0` / `MIT`)
 
@@ -58,7 +58,7 @@ Supported media sources in `v1.0.0-beta.1`: authorized local media (`<= 1 GiB`),
 
 Do **not** introduce new installers, background services, or wrapper frameworks. Because `scripts/doctor.ps1` resides in the repository's `scripts/` directory and is **not** bundled inside `plugin/`, **both** native `install_bundle` and script installation follow the same 7-step flow:
 
-> **Obtain full official repository & diagnostic script → Inspect local environment & existing plugins → Obtain user authorization (and pre-configure needed `bins`/proxy before first host start) → Choose native `install_bundle` or script install → Verify persistence & live host load → Guide local credential & budget setup → Optionally configure Local ASR**
+> **Obtain full official repository & diagnostic script → Inspect local environment & existing plugins (ensure host data directory is initialized) → Obtain user authorization (and pre-configure needed `bins`/proxy before first plugin load) → Choose native `install_bundle` or script install → Verify persistence & live host load → Guide local credential & budget setup → Optionally configure Local ASR**
 
 ### Step 1: Obtain Full Official Repository & Diagnostic Scripts
 Acquire the full repository into a clean folder **outside `DSH_HOME`** and `cd` into the repository root (the folder containing both `scripts/doctor.ps1` and `plugin/`):
@@ -108,12 +108,12 @@ Evaluate the JSON fields strictly in this priority order (note: `dshHome` is the
 5. **Base Tool Availability (`tools.*`)**:
    - Verify `tools.node.found == true` **and** `tools.node.sqliteSupported == true` (proves flagless `node:sqlite` import works; Node 22 series recommends `>= 22.13`), `tools.ffmpeg.found == true`, `tools.ffprobe.found == true`, `tools.ytDlp.found == true`, and `tools.pwsh7.found` (`cloudOnlyReady == true` when all five are present).
    - If `tools.pwsh7.found == false`, warn that Zhiyin loads in safe degraded mode (`pwshAvailable: false`), but DPAPI Cloud ASR credential storage and the settings panel require PowerShell 7.
-   - If `ffmpeg`, `ffprobe`, or `ytDlp` is missing, ask whether the user already has portable binaries elsewhere (configure in `<DSH_HOME>\video-v2\config.json` `bins` **before** first host load with user consent) or show the exact `winget install` command from `tools.<name>.installHint`.
+   - If `ffmpeg`, `ffprobe`, or `ytDlp` is missing, ask whether the user already has portable binaries elsewhere (after the host data directory is initialized, configure them in `<DSH_HOME>\video-v2\config.json` `bins` **before** first plugin load with user consent) or show the exact `winget install` command from `tools.<name>.installHint`.
 
 ### Step 3: Obtain Explicit User Authorization (& Pre-Load Config When Needed)
 Present a concise summary of Step 2 findings: target `DSH_HOME`, DSH version, OS architecture, existing plugin state, missing tools, chosen installation route, and notice that `plugin/cordis.patch.yml` disables an earlier `dsh-video-storyboard` entry if present to avoid tool collisions. Wait for explicit user approval.
 
-- **Config Timing Rule**: Because Zhiyin reads `bins`, `network` (optional loopback proxy), and `localAsr` paths from `<DSH_HOME>\video-v2\config.json` when the plugin loads, write any needed `bins` or loopback `network` proxy config **before** launching DSH NEXT whenever possible (use separate minimal JSON blocks—never add `"proxyPort": 7897` unless the user actually needs a local loopback proxy):
+- **Config Timing Rule**: Because Zhiyin reads `bins`, `network` (optional loopback proxy), and `localAsr` paths from `<DSH_HOME>\video-v2\config.json` when the plugin loads, first ensure the host data directory is initialized, then write any needed `bins` or loopback `network` proxy config **before** loading Zhiyin for the first time (use separate minimal JSON blocks—never add `"proxyPort": 7897` unless the user actually needs a local loopback proxy):
   - **Portable `bins` only** (no proxy enabled):
     ```json
     {
@@ -148,7 +148,7 @@ Both routes require completing Step 2 diagnostics and Step 3 user authorization 
     powershell -ExecutionPolicy Bypass -File scripts/install.ps1 -DshHome "<chosen>"
     ```
     *(Omit `-DshHome "<chosen>"` only when a single unambiguous `DSH_HOME` was auto-detected. For upgrading a confirmed older Beta, run `scripts/upgrade.ps1` with the same `-DshHome` parameter.)*
-  - Confirm output starts with `ZHIYIN_INSTALL_OK` (or `ZHIYIN_UPGRADE_OK`) and record `method` (`dsh-plugin-cli` or `transactional-fallback`).
+  - Confirm output starts with `ZHIYIN_INSTALL_OK` (or `ZHIYIN_UPGRADE_OK`) and record `method` (`dsh-plugin-cli` or `transactional-fallback`). Note: `transactional-fallback` (used when official `plugin-cli` is unavailable or `-OfflineFallback` is passed) updates `package.json` and creates the `Junction` without creating/modifying `pnpm-lock.yaml`, so `persistence.registeredInLockfile` applies only to `method=dsh-plugin-cli`.
 
 ### Step 5: Verify Persistence & Live Host Load (Both Routes)
 Ask the user to **start (or restart) DSH NEXT Desktop** and wait ~5 seconds for plugin initialization, then re-run `doctor.ps1` from the repository root (keeping `-DshHome "<chosen>"` when multiple instances exist):
@@ -156,9 +156,11 @@ Ask the user to **start (or restart) DSH NEXT Desktop** and wait ~5 seconds for 
 powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1 -DshHome "<chosen>" -Json
 ```
 
-Report installation complete **only when ALL checks pass**:
-1. `persistence.activationReady == true` (`registeredInBundles == true` and `entryReady == true`, plus expected `installedSpec`).
-2. `runtimeLoaded == true` and `runtimeStaleReason == null` (live DSH host PID verified with UTC timestamp & PID-reuse guard, `runtime.version == "1.0.0-beta.1"`, `runtime.versionMatchesInstalled == true`, `runtime.entryMatchesInstalled == true`, `runtime.registeredToolsCount == 9`).
+Report installation complete **only when ALL checks pass** (do not rely on `persistence.activationReady` alone, because a legacy `cordis.patch.yml` can also satisfy it):
+1. **Persistent registration (field-by-field)**: `persistence.entryReady == true`, `persistence.registeredInBundles == true`, `installedVersion == "1.0.0-beta.1"`, and expected `installedSpec`. Check `persistence.registeredInLockfile == true` only when `method == "dsh-plugin-cli"` (`transactional-fallback` does not write `pnpm-lock.yaml`).
+2. **Live host load**: `runtimeLoaded == true` and `runtimeStaleReason == null` (live DSH host PID verified with UTC timestamp & PID-reuse guard, `runtime.version == "1.0.0-beta.1"`, `runtime.versionMatchesInstalled == true`, `runtime.entryMatchesInstalled == true`, `runtime.registeredToolsCount == 9`).
+
+- **Distinguish verification levels**: Persistent registration, component files detected (`localAsrOptional`), offline `-VerifyOnly`, live host load (`runtimeLoaded` / `runtime.localAsrReady`), and actual inference success are separate checks—do not treat one as proof of a later stage.
 
 - **Cost distinction**:
   - `scripts/doctor.ps1 -Json` is a pure local diagnostic and requires **no paid model calls**.
@@ -182,7 +184,7 @@ Report installation complete **only when ALL checks pass**:
    5. Click **Copy Request / 复制请求** and paste the full generated request back into **the same selected chat session** (grants are single-session bound and not reusable across arbitrary chats; if the user forgot to check Cloud ASR authorization when no Local ASR is installed, re-authorize and regenerate the request).
 
 ### Step 7: Optional Local Offline ASR (Only If User Explicitly Requests It)
-Default Cloud ASR requires **no** prebuilt binaries. Only if the user explicitly wants offline local ASR and confirms **`>= 9 GiB` free physical RAM**, **~12 GB free disk**, **Python 3.12 (64-bit)**, and **Git**, choose one of two mutually exclusive paths (`setup-local-asr.ps1` pins `CrispStrobe/CrispASR` commit `fc2547e8609ba66b533eb7bf4aaa2a4f90dd795f`; see [`docs/LOCAL_ASR.md`](./docs/LOCAL_ASR.md)):
+Default Cloud ASR requires **no** prebuilt binaries. Only if the user explicitly wants offline local ASR and confirms **`>= 9 GiB` free physical RAM**, **~12 GB free disk**, **Python 3.12 (64-bit)**, and **Git**, choose one of two mutually exclusive paths (`setup-local-asr.ps1` verifies runnable 64-bit Python 3.12—refusing WindowsApps Store aliases or wrong versions and prompting for `-PythonPath`—and pins `CrispStrobe/CrispASR` commit `fc2547e8609ba66b533eb7bf4aaa2a4f90dd795f` using `git status --porcelain --untracked-files=all` and `git checkout --no-overwrite-ignore --detach` without cleaning user files, editing Git config, or modifying explicit `-CrispAsrDir`; see [`docs/LOCAL_ASR.md`](./docs/LOCAL_ASR.md)):
 
 - **Path A — User already downloaded & verified `zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip`** (from the official GitHub Release once published):
   1. Verify the local ZIP SHA-256 against `SHA256SUMS.txt` before extraction:
@@ -204,14 +206,14 @@ Default Cloud ASR requires **no** prebuilt binaries. Only if the user explicitly
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -DshHome "<chosen>" -VerifyOnly
   ```
-  Confirm `"ready": true` and **every** entry returned in `checks` is `true` (exit code `0`). Note the distinction: installation verifies full SHA-256 hashes of binaries, checkpoints, and the converted GGUF; `-VerifyOnly` re-hashes the 4 native binaries, checks GGUF byte size, and checks presence of VAD/tokenizer/source/venv (it does not re-hash the 4.73 GB GGUF on every check).
+  Confirm `"ready": true` and **every** entry returned in `checks` is `true` (exit code `0`). Note the distinction: installation verifies full SHA-256 hashes of binaries, checkpoints, and the converted GGUF (for self-provided `-NativeZip`, verify the whole ZIP against `SHA256SUMS.txt` first); `doctor.ps1` `localAsrOptional` checks only file presence and GGUF size; `-VerifyOnly` re-hashes the 4 native binaries, checks GGUF byte size, and checks presence of VAD/tokenizer/source/venv (it does not re-hash the 4.73 GB GGUF or run inference); live host recognition requires `runtime.localAsrReady == true`; actual inference success requires running a real Local ASR task.
 - **Activate & Confirm in Live Host**: Because Local ASR paths are read at plugin load time, ask the user to **restart DSH NEXT Desktop**, re-run `scripts/doctor.ps1 -DshHome "<chosen>" -Json`, and confirm `runtime.localAsrReady == true`. When both Cloud and Local ASR are ready, ordinary prompts default to Cloud ASR—users can explicitly request Local ASR (e.g., *"使用本地 ASR 总结这个视频：<link>"* / *"Summarize this video using Local ASR: <link>"*).
 
 ---
 
 ## 5. Failure Handling, Verified Rollback & Safe Recovery
 
-- **Transactional Backup & Verified Rollback**: `scripts/install.ps1` and `scripts/upgrade.ps1` back up `profiles\desktop\package.json` and `pnpm-lock.yaml` (recording original SHA-256 hashes and whether a lockfile existed) under `<DSH_HOME>\video-v2\install-transactions\<txId>\` **before** invoking `plugin-cli`. On failure or CLI timeout, the scripts terminate the CLI process tree, wait to confirm it stopped, restore backups and plugin link state, and verify restored file hashes and targets before marking `transaction.json` as `rolled-back`.
+- **Transactional Backup, Pre-Flight Stops & Ownership-Only Rollback**: `scripts/install.ps1` and `scripts/upgrade.ps1` refuse to proceed **before modifying any files or registrations** when encountering: (a) a target version directory that already exists (never deleted automatically), (b) in `upgrade.ps1`, a plain physical directory, unsupported link type, or unverifiable/dangling Junction target, or (c) a newer or SemVer-incomparable installed version (explicit `-AllowRcMigration` and `-ForceSameVersion` remain supported for RC migration and same-version repair). Once validated, backups of `profiles\desktop\package.json` and `pnpm-lock.yaml` (with original SHA-256 hashes and lockfile existence) are written under `<DSH_HOME>\video-v2\install-transactions\<txId>\` **before** invoking `plugin-cli`. On failure or CLI timeout, scripts terminate the CLI process tree, wait to confirm it stopped, restore backups and only objects proven created/owned by the transaction (never recursively deleting unowned directories, files, or links), and verify restored hashes and link targets before marking `transaction.json` as `rolled-back`.
 - **If Installation, Upgrade, or Rollback Verification Fails**:
   1. Do **not** declare success, do **not** retry blindly, do **not** uninstall blindly, and do **not** hand-edit `cordis.patch.yml`.
   2. If `transaction.json` reports `rollback-unverified` or `rollback-failed`, **preserve the transaction directory** (`<DSH_HOME>\video-v2\install-transactions\<txId>\`) and report the exact `rollbackIssues`, error output, and `<DSH_HOME>\logs\` lines to the user for manual inspection.

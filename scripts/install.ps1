@@ -41,17 +41,22 @@ if (-not $SkipProcessCheck) {
 $nodeModulesDir = Join-Path $profileDir 'node_modules'
 $officialLink = Join-Path $nodeModulesDir $pkgName
 $stableRoot = Join-Path $DshHome "local-plugins\$pkgName"
-$stableDir = Join-Path $stableRoot $version
+$stableDir = Normalize-ZhiyinPath (Join-Path $stableRoot $version)
 
-if (Test-Path -LiteralPath $officialLink) {
+if (Test-ZhiyinPathPresent $officialLink) {
     $existingVer = $null
-    if (Test-Path -LiteralPath (Join-Path $officialLink 'package.json')) {
-        $existingVer = [string](Read-ZhiyinJsonUtf8 (Join-Path $officialLink 'package.json')).version
+    if (Test-Path -LiteralPath (Join-Path $officialLink 'package.json') -PathType Leaf) {
+        try {
+            $existingVer = [string](Read-ZhiyinJsonUtf8 (Join-Path $officialLink 'package.json')).version
+        } catch {}
     }
     if ($existingVer -and $existingVer -like '1.0.0-rc.*' -and -not $AllowRcMigration) {
         throw "Refusing to overwrite active internal RC installation ($existingVer). Use scripts/upgrade.ps1 -AllowRcMigration only if you intentionally want to switch to $version."
     }
     throw "Plugin $pkgName ($existingVer) is already installed at $officialLink. Use scripts/upgrade.ps1 or scripts/uninstall.ps1 first."
+}
+if (Test-ZhiyinPathPresent $stableDir) {
+    throw "Target plugin version directory already exists: $stableDir. Refusing to delete or overwrite an existing directory. No files, links, or registrations were modified."
 }
 
 $dshApp = if ($OfflineFallback) { $null } else { Find-ZhiyinDshApp $DshHome }
@@ -99,10 +104,8 @@ function Save-Tx {
 Save-Tx
 
 try {
-    if (Test-Path -LiteralPath $stableDir) {
-        throw "Target plugin version directory already exists: $stableDir"
-    }
-    $null = New-Item -ItemType Directory -Force -Path $stableDir
+    $null = New-Item -ItemType Directory -Force -Path $stableRoot
+    $null = New-Item -ItemType Directory -Path $stableDir
     $state.createdStable = $true; Save-Tx
 
     # Copy runtime plugin tree + accompanying legal notices so the deployed plugin is self-contained.
@@ -209,14 +212,15 @@ try {
     }
 
     try {
-        if ($state.cliInvoked -or $state.createdJunction -or (Test-Path -LiteralPath $officialLink)) {
-            if (Test-Path -LiteralPath $officialLink) {
-                $item = Get-Item -LiteralPath $officialLink -Force -ErrorAction SilentlyContinue
-                if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                    [IO.Directory]::Delete($officialLink)
-                } elseif ($state.cliInvoked -or $state.createdJunction) {
-                    Remove-Item -LiteralPath $officialLink -Recurse -Force
-                }
+        if ($state.cliInvoked -or $state.createdJunction) {
+            $curLink = Get-ZhiyinLinkInfo $officialLink
+            $isTxJunction = [bool]($curLink.exists -and $curLink.isDirectory -and $curLink.isReparsePoint -and
+                $curLink.targetFullPath -and ($curLink.targetFullPath.ToLowerInvariant() -eq $stableDir.ToLowerInvariant()))
+            if ($isTxJunction) {
+                [IO.Directory]::Delete($officialLink)
+            } elseif ($curLink.exists) {
+                # Never recursively delete an object whose ownership cannot be proven.
+                $issues.Add('unowned-official-link-preserved')
             }
         }
 
@@ -246,14 +250,19 @@ try {
                         Move-Item -LiteralPath $lockTmp -Destination $profileLockPath -Force
                     }
                 }
-            } elseif (Test-Path -LiteralPath $profileLockPath -PathType Leaf) {
+            } elseif ($state.cliInvoked -and (Test-Path -LiteralPath $profileLockPath -PathType Leaf)) {
                 Copy-Item -LiteralPath $profileLockPath -Destination (Join-Path $txDir 'pnpm-lock.yaml.withdrawn') -Force -ErrorAction SilentlyContinue
                 Remove-Item -LiteralPath $profileLockPath -Force
             }
         }
 
-        if ($state.createdStable -and (Test-Path -LiteralPath $stableDir)) {
-            Remove-Item -LiteralPath $stableDir -Recurse -Force
+        if ($state.createdStable) {
+            $stableInfo = Get-ZhiyinLinkInfo $stableDir
+            if ($stableInfo.exists -and $stableInfo.isDirectory -and (-not $stableInfo.isReparsePoint)) {
+                Remove-Item -LiteralPath $stableDir -Recurse -Force
+            } elseif ($stableInfo.exists) {
+                $issues.Add('new-stable-dir-unexpected-type-preserved')
+            }
         }
 
         # Strict post-rollback verification before marking rolled-back
@@ -267,10 +276,10 @@ try {
         } elseif (Test-Path -LiteralPath $profileLockPath -PathType Leaf) {
             $issues.Add('unexpected-pnpm-lock.yaml-remained')
         }
-        if (Test-Path -LiteralPath $officialLink) {
+        if (Test-ZhiyinPathPresent $officialLink) {
             $issues.Add('official-link-remained')
         }
-        if ($state.createdStable -and (Test-Path -LiteralPath $stableDir)) {
+        if ($state.createdStable -and (Test-ZhiyinPathPresent $stableDir)) {
             $issues.Add('new-stable-dir-remained')
         }
 

@@ -26,6 +26,250 @@ function Get-ZhiyinFileSha256([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Normalize-ZhiyinPath([string]$Path) {
+    if (-not $Path) { return '' }
+    $clean = $Path.Trim()
+    if ($clean.StartsWith('\??\')) {
+        $clean = $clean.Substring(4)
+    } elseif ($clean.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+        $clean = '\\' + $clean.Substring(8)
+    } elseif ($clean.StartsWith('\\?\')) {
+        $clean = $clean.Substring(4)
+    }
+    $full = [IO.Path]::GetFullPath($clean)
+    $root = [IO.Path]::GetPathRoot($full)
+    if ($root -and $full.Length -gt $root.Length) {
+        $full = $full.TrimEnd('\', '/')
+    }
+    return $full
+}
+
+function Test-ZhiyinPathPresent([string]$Path) {
+    if (-not $Path) { return $false }
+    try {
+        $null = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Get-ZhiyinLinkInfo([string]$Path) {
+    $item = $null
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    } catch {
+        $item = $null
+    }
+    if ($null -eq $item) {
+        return [pscustomobject]@{
+            exists = $false
+            isDirectory = $false
+            isReparsePoint = $false
+            linkType = $null
+            rawTarget = $null
+            targetFullPath = $null
+            targetExists = $false
+            targetIsDirectory = $false
+            targetIsReparsePoint = $false
+        }
+    }
+    $isDir = [bool]($item.Attributes -band [IO.FileAttributes]::Directory)
+    $isReparse = [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    $linkType = if ($isReparse -and $null -ne $item.PSObject.Properties['LinkType'] -and $item.LinkType) {
+        [string]$item.LinkType
+    } else {
+        $null
+    }
+    $rawTarget = $null
+    if ($isReparse -and $null -ne $item.PSObject.Properties['Target'] -and $null -ne $item.Target) {
+        if ($item.Target -is [string]) {
+            $trimmed = $item.Target.Trim()
+            if ($trimmed) { $rawTarget = $trimmed }
+        } else {
+            $arr = @($item.Target | Where-Object { $_ -and ([string]$_).Trim() })
+            if ($arr.Count -eq 1) { $rawTarget = ([string]$arr[0]).Trim() }
+        }
+    }
+    $targetFull = $null
+    $targetExists = $false
+    $targetIsDir = $false
+    $targetIsReparse = $false
+    if ($rawTarget) {
+        try {
+            $cleanTarget = $rawTarget
+            if ($cleanTarget.StartsWith('\??\')) {
+                $cleanTarget = $cleanTarget.Substring(4)
+            } elseif ($cleanTarget.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+                $cleanTarget = '\\' + $cleanTarget.Substring(8)
+            } elseif ($cleanTarget.StartsWith('\\?\')) {
+                $cleanTarget = $cleanTarget.Substring(4)
+            }
+            if ([IO.Path]::IsPathRooted($cleanTarget)) {
+                $targetFull = Normalize-ZhiyinPath $cleanTarget
+            } else {
+                $parentDir = Split-Path -Parent (Normalize-ZhiyinPath $Path)
+                $targetFull = Normalize-ZhiyinPath (Join-Path $parentDir $cleanTarget)
+            }
+            try {
+                $tItem = Get-Item -LiteralPath $targetFull -Force -ErrorAction Stop
+                $targetExists = $true
+                $targetIsDir = [bool]($tItem.Attributes -band [IO.FileAttributes]::Directory)
+                $targetIsReparse = [bool]($tItem.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            } catch {
+                $targetExists = $false
+            }
+        } catch {
+            $targetFull = $null
+        }
+    }
+    return [pscustomobject]@{
+        exists = $true
+        isDirectory = $isDir
+        isReparsePoint = $isReparse
+        linkType = $linkType
+        rawTarget = $rawTarget
+        targetFullPath = $targetFull
+        targetExists = $targetExists
+        targetIsDirectory = $targetIsDir
+        targetIsReparsePoint = $targetIsReparse
+    }
+}
+
+function Parse-ZhiyinSemVer([string]$Version) {
+    if (-not $Version) { return $null }
+    $v = $Version.Trim()
+    $pattern = '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$'
+    if ($v -notmatch $pattern) { return $null }
+    $maj = [int]$Matches[1]
+    $min = [int]$Matches[2]
+    $pat = [int]$Matches[3]
+    $preStr = if ($Matches[4]) { [string]$Matches[4] } else { '' }
+    $buildStr = if ($Matches[5]) { [string]$Matches[5] } else { '' }
+    $preParts = @()
+    if ($preStr) {
+        $preParts = @($preStr.Split('.'))
+        foreach ($part in $preParts) {
+            if ($part -match '^[0-9]+$' -and $part.Length -gt 1 -and $part.StartsWith('0')) {
+                return $null
+            }
+        }
+    }
+    return [pscustomobject]@{
+        major = $maj
+        minor = $min
+        patch = $pat
+        prerelease = $preParts
+        build = $buildStr
+    }
+}
+
+function Compare-ZhiyinSemVer([string]$Left, [string]$Right) {
+    $a = Parse-ZhiyinSemVer $Left
+    $b = Parse-ZhiyinSemVer $Right
+    if ($null -eq $a -or $null -eq $b) { return $null }
+    if ($a.major -ne $b.major) { return [math]::Sign($a.major - $b.major) }
+    if ($a.minor -ne $b.minor) { return [math]::Sign($a.minor - $b.minor) }
+    if ($a.patch -ne $b.patch) { return [math]::Sign($a.patch - $b.patch) }
+    $aPre = @($a.prerelease)
+    $bPre = @($b.prerelease)
+    if ($aPre.Count -eq 0 -and $bPre.Count -eq 0) { return 0 }
+    if ($aPre.Count -eq 0) { return 1 }
+    if ($bPre.Count -eq 0) { return -1 }
+    $limit = [math]::Min($aPre.Count, $bPre.Count)
+    for ($i = 0; $i -lt $limit; $i++) {
+        $pa = [string]$aPre[$i]
+        $pb = [string]$bPre[$i]
+        if ($pa -ceq $pb) { continue }
+        $aNum = $pa -match '^[0-9]+$'
+        $bNum = $pb -match '^[0-9]+$'
+        if ($aNum -and $bNum) {
+            $na = [decimal]$pa
+            $nb = [decimal]$pb
+            if ($na -ne $nb) { return [math]::Sign($na.CompareTo($nb)) }
+            continue
+        }
+        if ($aNum -and -not $bNum) { return -1 }
+        if (-not $aNum -and $bNum) { return 1 }
+        $ord = [string]::CompareOrdinal($pa, $pb)
+        if ($ord -ne 0) { return [math]::Sign($ord) }
+    }
+    if ($aPre.Count -ne $bPre.Count) { return [math]::Sign($aPre.Count - $bPre.Count) }
+    return 0
+}
+
+function Assert-ZhiyinPython312x64 {
+    param(
+        [Parameter(Mandatory)][string]$PythonPath,
+        [string]$Source = 'Python',
+        [int]$TimeoutMs = 15000
+    )
+    if (-not $PythonPath -or -not (Test-Path -LiteralPath $PythonPath -PathType Leaf)) {
+        throw "Python 3.12 (64-bit) executable not found ($Source): '$PythonPath'. Please pass a valid 64-bit Python 3.12 executable via -PythonPath '<path-to-python312-x64>\python.exe'."
+    }
+    $fullPath = Normalize-ZhiyinPath $PythonPath
+    $isWinApps = ($fullPath -match '(?i)(^|[\\/])Microsoft[\\/]WindowsApps[\\/]')
+    if (-not $isWinApps -and $env:LOCALAPPDATA) {
+        $winAppsRoot = Normalize-ZhiyinPath (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')
+        if ($fullPath.StartsWith($winAppsRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            $isWinApps = $true
+        }
+    }
+    if ($isWinApps) {
+        throw "Refusing to use WindowsApps Store alias ($Source): '$fullPath'. Specify a real 64-bit Python 3.12 executable via -PythonPath '<path-to-python312-x64>\python.exe'."
+    }
+
+    $probeCode = "import platform, struct, sys; print('{0}.{1}.{2}|{3}|{4}'.format(sys.version_info[0], sys.version_info[1], sys.version_info[2], struct.calcsize('P')*8, platform.machine()))"
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $fullPath
+    $psi.Arguments = "-c `"$probeCode`""
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+
+    $proc = $null
+    try {
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        if ($null -eq $proc) {
+            throw "Failed to start Python executable ($Source): '$fullPath'."
+        }
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit($TimeoutMs)) {
+            try { $proc.Kill() } catch {}
+            throw "Python probe timed out after $($TimeoutMs / 1000)s ($Source): '$fullPath'. Please specify a working 64-bit Python 3.12 executable via -PythonPath '<path-to-python312-x64>\python.exe'."
+        }
+        $stdout = ($stdoutTask.GetAwaiter().GetResult()).Trim()
+        $stderr = ($stderrTask.GetAwaiter().GetResult()).Trim()
+        $exitCode = $proc.ExitCode
+    } catch {
+        throw "Python executable is unusable ($Source): '$fullPath'. $($_.Exception.Message) Specify a working 64-bit Python 3.12 executable via -PythonPath '<path-to-python312-x64>\python.exe'."
+    } finally {
+        if ($null -ne $proc) { $proc.Dispose() }
+    }
+
+    if ($exitCode -ne 0) {
+        $detail = if ($stderr) { " stderr=$stderr" } else { '' }
+        throw "Python executable probe failed with exit code $exitCode ($Source): '$fullPath'.$detail Specify a working 64-bit Python 3.12 executable via -PythonPath '<path-to-python312-x64>\python.exe'."
+    }
+    if ($stdout -notmatch '^(\d+)\.(\d+)\.(\d+)\|(\d+)\|(.*)$') {
+        throw "Python executable returned unexpected probe output ($Source): '$fullPath' (output='$stdout'). Specify a working 64-bit Python 3.12 executable via -PythonPath '<path-to-python312-x64>\python.exe'."
+    }
+    $pyMajor = [int]$Matches[1]
+    $pyMinor = [int]$Matches[2]
+    $pyPatch = [int]$Matches[3]
+    $pyBits = [int]$Matches[4]
+    $pyMachine = [string]$Matches[5]
+    if ($pyMajor -ne 3 -or $pyMinor -ne 12) {
+        throw "Unsupported Python version $pyMajor.$pyMinor.$pyPatch ($Source): '$fullPath'. Local ASR requires 64-bit Python 3.12. Specify it via -PythonPath '<path-to-python312-x64>\python.exe'."
+    }
+    if ($pyBits -ne 64) {
+        throw "Unsupported Python bitness ${pyBits}-bit ($pyMachine) for version $pyMajor.$pyMinor.$pyPatch ($Source): '$fullPath'. Local ASR requires 64-bit Python 3.12. Specify it via -PythonPath '<path-to-python312-x64>\python.exe'."
+    }
+    return $fullPath
+}
+
 function Get-ZhiyinOsArchitecture {
     try {
         $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()

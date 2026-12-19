@@ -383,7 +383,7 @@ Write-Host ("FFmpeg          : " + $(if ($ffmpeg) { "OK $ffmpeg" } else { 'MISSI
 Write-Host ("FFprobe         : " + $(if ($ffprobe) { "OK $ffprobe" } else { 'MISSING (included with FFmpeg)' }))
 Write-Host ("yt-dlp          : " + $(if ($ytDlp) { "OK $ytDlp" } else { 'MISSING (winget install yt-dlp.yt-dlp)' }))
 Write-Host ("PowerShell 7    : " + $(if ($pwsh) { "OK $pwsh" } else { 'MISSING (safe degraded mode; install via winget install Microsoft.PowerShell for DPAPI Bailian Key & settings panel)' }))
-Write-Host ("Local ASR (opt) : " + $(if ($nativeReady -and $ggufReady) { 'Ready' } else { 'Not installed (Cloud ASR is default once credentials & budget are configured)' }))
+Write-Host ("Local ASR (opt) : " + $(if ($nativeReady -and $ggufReady) { 'Files detected (run setup-local-asr.ps1 -VerifyOnly & verify runtime.localAsrReady)' } else { 'Not installed (Cloud ASR is default once credentials & budget are configured)' }))
 Write-Host ("Default Sources : Bilibili, YouTube, Authorized Local Media (Douyin disabled by default)")
 Write-Host ("Report Template : " + $(if ($reportTemplateMode -ceq 'custom' -and $reportTemplateCustomExists -and $reportTemplateLarge) { "Custom (owner\report-templates\custom.md, $reportTemplateBytes bytes - exceeds 16 KiB recommended size, may increase report input tokens)" } elseif ($reportTemplateMode -ceq 'custom' -and $reportTemplateCustomExists) { "Custom (owner\report-templates\custom.md, $reportTemplateBytes bytes)" } elseif ($reportTemplateMode -ceq 'custom') { 'Custom configured but missing (will fall back to built-in default)' } else { 'Built-in default' }))
 if ($settlementFenceActive) {

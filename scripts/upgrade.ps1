@@ -33,7 +33,8 @@ $profilePkgPath = Join-Path $profileDir 'package.json'
 $profileLockPath = Join-Path $profileDir 'pnpm-lock.yaml'
 $officialLink = Join-Path $profileDir "node_modules\$pkgName"
 
-if (-not (Test-Path -LiteralPath $officialLink)) {
+$oldLinkInfo = Get-ZhiyinLinkInfo $officialLink
+if (-not $oldLinkInfo.exists) {
     throw "No existing $pkgName installation found at $officialLink. Use scripts/install.ps1 instead."
 }
 if (-not $SkipProcessCheck) {
@@ -42,26 +43,80 @@ if (-not $SkipProcessCheck) {
     }
 }
 
-$oldVersion = [string](Read-ZhiyinJsonUtf8 (Join-Path $officialLink 'package.json')).version
-$oldItem = Get-Item -LiteralPath $officialLink -Force
-$oldWasReparse = [bool]($oldItem.Attributes -band [IO.FileAttributes]::ReparsePoint)
-$oldTarget = if ($null -ne $oldItem.PSObject.Properties['Target']) { $oldItem.Target } else { $null }
-if ($oldTarget -is [array]) { $oldTarget = $oldTarget[0] }
-if (-not $oldTarget) { $oldTarget = Join-Path $DshHome "local-plugins\$pkgName\$oldVersion" }
-$oldTargetFull = [IO.Path]::GetFullPath($oldTarget)
-
-if ($oldVersion -like '1.0.0-rc.*' -and -not $AllowRcMigration) {
-    throw "Current installation is internal RC ($oldVersion). In SemVer 2.0.0, $newVersion sorts lower than $oldVersion. Pass -AllowRcMigration to migrate explicitly."
+$officialLinkNorm = Normalize-ZhiyinPath $officialLink
+if (-not $oldLinkInfo.isDirectory) {
+    throw "Existing entry at $officialLink is not a directory Junction; refusing automatic upgrade to preserve the existing item. No files, links, or registrations were modified. Please inspect and handle it manually."
 }
-if ($oldVersion -eq $newVersion -and -not $ForceSameVersion) {
-    throw "Version $newVersion is already installed. Pass -ForceSameVersion to reinstall in place."
+if (-not $oldLinkInfo.isReparsePoint) {
+    throw "Existing installation at $officialLink is a plain physical directory, not a recoverable Junction. Refusing automatic upgrade to protect existing files and data. No files, links, or registrations were modified. Please inspect and handle it manually."
+}
+if ($oldLinkInfo.linkType -cne 'Junction') {
+    $detectedType = if ($oldLinkInfo.linkType) { $oldLinkInfo.linkType } else { 'unknown-reparse-point' }
+    throw "Existing installation at $officialLink uses unsupported link type '$detectedType' (only verified Junction links support automatic upgrade/rollback). No files, links, or registrations were modified. Please inspect and handle it manually."
+}
+if (-not $oldLinkInfo.rawTarget -or -not $oldLinkInfo.targetFullPath) {
+    throw "Cannot verify the target of existing Junction at $officialLink. Refusing automatic upgrade to preserve existing state. No files, links, or registrations were modified. Please inspect and handle it manually."
+}
+$oldTargetFull = $oldLinkInfo.targetFullPath
+if ($oldTargetFull.ToLowerInvariant() -eq $officialLinkNorm.ToLowerInvariant()) {
+    throw "Existing Junction at $officialLink resolves to itself ($oldTargetFull). Refusing automatic upgrade. No files, links, or registrations were modified."
+}
+if (-not $oldLinkInfo.targetExists -or -not $oldLinkInfo.targetIsDirectory -or $oldLinkInfo.targetIsReparsePoint) {
+    throw "Target of existing Junction at $officialLink cannot be verified as a recoverable physical directory ($oldTargetFull). Refusing automatic upgrade. No files, links, or registrations were modified. Please inspect and handle it manually."
+}
+
+$oldPkgPath = Join-Path $oldTargetFull 'package.json'
+if (-not (Test-Path -LiteralPath $oldPkgPath -PathType Leaf)) {
+    throw "Cannot read existing plugin version because $oldPkgPath is missing. Refusing automatic upgrade. No files, links, or registrations were modified."
+}
+try {
+    $oldPkgMeta = Read-ZhiyinJsonUtf8 $oldPkgPath
+    $oldVersion = if ($null -ne $oldPkgMeta.PSObject.Properties['version'] -and $oldPkgMeta.version) { ([string]$oldPkgMeta.version).Trim() } else { '' }
+} catch {
+    throw "Cannot parse existing plugin metadata at $oldPkgPath ($($_.Exception.Message)). Refusing automatic upgrade. No files, links, or registrations were modified."
+}
+if (-not $oldVersion) {
+    throw "Existing plugin version in $oldPkgPath is empty. Refusing automatic upgrade. No files, links, or registrations were modified."
+}
+$oldHadEntry = Test-Path -LiteralPath (Join-Path $oldTargetFull 'index.mjs') -PathType Leaf
+
+# Conservative version direction guard: preserve explicit RC migration and same-version repair,
+# but never silently downgrade a newer version or overwrite an incomparable version string.
+if ($oldVersion -like '1.0.0-rc.*') {
+    if (-not $AllowRcMigration) {
+        throw "Current installation is internal RC ($oldVersion). In SemVer 2.0.0, $newVersion sorts lower than $oldVersion. Pass -AllowRcMigration to migrate explicitly. No files, links, or registrations were modified."
+    }
+} elseif ($oldVersion -ceq $newVersion) {
+    if (-not $ForceSameVersion) {
+        throw "Version $newVersion is already installed. Pass -ForceSameVersion to reinstall in place. No files, links, or registrations were modified."
+    }
+} else {
+    $verCmp = Compare-ZhiyinSemVer $oldVersion $newVersion
+    if ($null -eq $verCmp) {
+        throw "Cannot safely compare installed version '$oldVersion' with target version '$newVersion' under SemVer 2.0.0. Refusing automatic upgrade. No files, links, or registrations were modified."
+    }
+    if ($verCmp -gt 0) {
+        throw "Installed version '$oldVersion' is newer than target version '$newVersion'. Refusing automatic downgrade. No files, links, or registrations were modified."
+    }
+    if ($verCmp -eq 0) {
+        throw "Installed version '$oldVersion' has the same SemVer precedence as target version '$newVersion' with a different version string. Refusing automatic overwrite. No files, links, or registrations were modified."
+    }
+}
+
+$txId = 'upgrade-' + (Get-Date).ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$targetFolderName = if ($oldVersion -ceq $newVersion) { "$newVersion-$txId" } else { $newVersion }
+$newStableDir = Normalize-ZhiyinPath (Join-Path $DshHome "local-plugins\$pkgName\$targetFolderName")
+if ($newStableDir.ToLowerInvariant() -eq $oldTargetFull.ToLowerInvariant()) {
+    throw "Target version directory matches the existing plugin directory ($newStableDir). Refusing automatic upgrade to protect existing files. No files, links, or registrations were modified."
+}
+if (Test-ZhiyinPathPresent $newStableDir) {
+    throw "Target plugin version directory already exists: $newStableDir. Refusing to delete or overwrite an existing directory. No files, links, or registrations were modified. Please inspect and move/remove it manually before retrying."
 }
 
 $dshApp = if ($OfflineFallback) { $null } else { Find-ZhiyinDshApp $DshHome }
 $useOfficialCli = [bool]($dshApp -and $dshApp.hasPluginCli)
 
 $txRoot = Join-Path $DshHome 'video-v2\install-transactions'
-$txId = 'upgrade-' + (Get-Date).ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $txDir = Join-Path $txRoot $txId
 $null = New-Item -ItemType Directory -Force -Path $txDir
 
@@ -74,8 +129,6 @@ $originalLockBytes = if ($hadLockfile) { [IO.File]::ReadAllBytes($profileLockPat
 $originalLockSha256 = if ($hadLockfile) { Get-ZhiyinFileSha256 $profileLockPath } else { $null }
 if ($hadLockfile) { [IO.File]::WriteAllBytes((Join-Path $txDir 'pnpm-lock.yaml.original'), $originalLockBytes) }
 
-$targetFolderName = if ($oldVersion -eq $newVersion) { "$newVersion-$txId" } else { $newVersion }
-$newStableDir = Join-Path $DshHome "local-plugins\$pkgName\$targetFolderName"
 $state = [ordered]@{
     action = 'upgrade'
     method = if ($useOfficialCli) { 'dsh-plugin-cli' } else { 'transactional-fallback' }
@@ -83,7 +136,9 @@ $state = [ordered]@{
     toVersion = $newVersion
     dshHome = $DshHome
     dshHomeSource = $homeInfo.source
+    oldLinkType = 'Junction'
     oldTarget = $oldTargetFull
+    oldHadEntry = $oldHadEntry
     newStableDir = $newStableDir
     officialLink = $officialLink
     hadLockfile = $hadLockfile
@@ -104,8 +159,9 @@ function Save-Tx {
 Save-Tx
 
 try {
-    if (Test-Path -LiteralPath $newStableDir) { Remove-Item -LiteralPath $newStableDir -Recurse -Force }
-    $null = New-Item -ItemType Directory -Force -Path $newStableDir
+    $newStableParent = Split-Path -Parent $newStableDir
+    $null = New-Item -ItemType Directory -Force -Path $newStableParent
+    $null = New-Item -ItemType Directory -Path $newStableDir
     $state.createdNew = $true; Save-Tx
 
     Get-ChildItem -LiteralPath $pluginSrc -Force | ForEach-Object {
@@ -163,6 +219,12 @@ try {
         [IO.File]::Replace($tempPkg, $profilePkgPath, (Join-Path $txDir 'package.json.replaced'), $false)
         $state.updatedProfile = $true; Save-Tx
 
+        $curBeforeSwitch = Get-ZhiyinLinkInfo $officialLink
+        if (-not $curBeforeSwitch.exists -or -not $curBeforeSwitch.isDirectory -or -not $curBeforeSwitch.isReparsePoint -or
+            $curBeforeSwitch.linkType -cne 'Junction' -or -not $curBeforeSwitch.targetFullPath -or
+            ($curBeforeSwitch.targetFullPath.ToLowerInvariant() -ne $oldTargetFull.ToLowerInvariant())) {
+            throw "Existing link at $officialLink changed unexpectedly before switching. Refusing to replace it."
+        }
         [IO.Directory]::Delete($officialLink)
         $null = New-Item -ItemType Junction -Path $officialLink -Target $newStableDir
         $state.switchedJunction = $true; Save-Tx
@@ -199,21 +261,23 @@ try {
 
     try {
         if ($state.cliInvoked -or $state.switchedJunction) {
-            $linkMatchesOld = $false
-            if (Test-Path -LiteralPath $officialLink) {
-                $cur = Get-Item -LiteralPath $officialLink -Force -ErrorAction SilentlyContinue
-                $curTarget = if ($cur -and ($cur.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $null -ne $cur.PSObject.Properties['Target'] -and $cur.Target) {
-                    if ($cur.Target -is [array]) { [string]$cur.Target[0] } else { [string]$cur.Target }
-                } else { $null }
-                if ($curTarget -and ([IO.Path]::GetFullPath($curTarget).ToLowerInvariant() -eq $oldTargetFull.ToLowerInvariant())) {
-                    $linkMatchesOld = $true
-                }
-                if (-not $linkMatchesOld) {
-                    if ($cur -and ($cur.Attributes -band [IO.FileAttributes]::ReparsePoint)) { [IO.Directory]::Delete($officialLink) }
-                    else { Remove-Item -LiteralPath $officialLink -Recurse -Force }
-                }
+            $curLink = Get-ZhiyinLinkInfo $officialLink
+            $isOldJunction = [bool]($curLink.exists -and $curLink.isDirectory -and $curLink.isReparsePoint -and
+                $curLink.linkType -ceq 'Junction' -and $curLink.targetFullPath -and
+                ($curLink.targetFullPath.ToLowerInvariant() -eq $oldTargetFull.ToLowerInvariant()))
+            $isNewTxJunction = [bool]($curLink.exists -and $curLink.isDirectory -and $curLink.isReparsePoint -and
+                $curLink.targetFullPath -and
+                ($curLink.targetFullPath.ToLowerInvariant() -eq $newStableDir.ToLowerInvariant()))
+            if ($isOldJunction) {
+                # Original verified Junction is still intact; leave untouched.
+            } elseif ($isNewTxJunction) {
+                [IO.Directory]::Delete($officialLink)
+            } elseif ($curLink.exists) {
+                # Ownership cannot be proven (plain directory, non-directory, or link to unknown target).
+                # Never delete unknown objects during rollback.
+                $issues.Add('unowned-official-link-preserved')
             }
-            if (-not (Test-Path -LiteralPath $officialLink) -and (Test-Path -LiteralPath $oldTargetFull)) {
+            if (-not (Test-ZhiyinPathPresent $officialLink) -and (Test-Path -LiteralPath $oldTargetFull -PathType Container)) {
                 $null = New-Item -ItemType Junction -Path $officialLink -Target $oldTargetFull
             }
         }
@@ -240,14 +304,19 @@ try {
                         Move-Item -LiteralPath $lockTmp -Destination $profileLockPath -Force
                     }
                 }
-            } elseif (Test-Path -LiteralPath $profileLockPath -PathType Leaf) {
+            } elseif ($state.cliInvoked -and (Test-Path -LiteralPath $profileLockPath -PathType Leaf)) {
                 Copy-Item -LiteralPath $profileLockPath -Destination (Join-Path $txDir 'pnpm-lock.yaml.withdrawn') -Force -ErrorAction SilentlyContinue
                 Remove-Item -LiteralPath $profileLockPath -Force
             }
         }
 
-        if ($state.createdNew -and (Test-Path -LiteralPath $newStableDir) -and ($newStableDir.ToLowerInvariant() -ne $oldTargetFull.ToLowerInvariant())) {
-            Remove-Item -LiteralPath $newStableDir -Recurse -Force
+        if ($state.createdNew -and ($newStableDir.ToLowerInvariant() -ne $oldTargetFull.ToLowerInvariant())) {
+            $newDirInfo = Get-ZhiyinLinkInfo $newStableDir
+            if ($newDirInfo.exists -and $newDirInfo.isDirectory -and (-not $newDirInfo.isReparsePoint)) {
+                Remove-Item -LiteralPath $newStableDir -Recurse -Force
+            } elseif ($newDirInfo.exists) {
+                $issues.Add('new-stable-dir-unexpected-type-preserved')
+            }
         }
 
         # Strict post-rollback verification before marking rolled-back
@@ -261,23 +330,20 @@ try {
         } elseif (Test-Path -LiteralPath $profileLockPath -PathType Leaf) {
             $issues.Add('unexpected-pnpm-lock.yaml-remained')
         }
-        if (-not (Test-Path -LiteralPath (Join-Path $officialLink 'index.mjs') -PathType Leaf)) {
-            $issues.Add('restored-link-entry-missing')
+        $vLink = Get-ZhiyinLinkInfo $officialLink
+        if (-not $vLink.exists -or -not $vLink.isDirectory -or -not $vLink.isReparsePoint -or $vLink.linkType -cne 'Junction') {
+            $issues.Add('restored-link-type-mismatch')
+        } elseif (-not $vLink.targetFullPath -or ($vLink.targetFullPath.ToLowerInvariant() -ne $oldTargetFull.ToLowerInvariant())) {
+            $issues.Add('restored-link-target-mismatch')
         } else {
-            $restoredVer = $null
-            try { $restoredVer = [string](Read-ZhiyinJsonUtf8 (Join-Path $officialLink 'package.json')).version } catch {}
-            if ($restoredVer -ne $oldVersion) { $issues.Add("restored-version-mismatch:$restoredVer") }
-            if ($oldWasReparse) {
-                $vCur = Get-Item -LiteralPath $officialLink -Force -ErrorAction SilentlyContinue
-                $vTarget = if ($vCur -and ($vCur.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $null -ne $vCur.PSObject.Properties['Target'] -and $vCur.Target) {
-                    if ($vCur.Target -is [array]) { [string]$vCur.Target[0] } else { [string]$vCur.Target }
-                } else { $null }
-                if (-not $vTarget -or ([IO.Path]::GetFullPath($vTarget).ToLowerInvariant() -ne $oldTargetFull.ToLowerInvariant())) {
-                    $issues.Add('restored-link-target-mismatch')
-                }
+            if ($oldHadEntry -and -not (Test-Path -LiteralPath (Join-Path $officialLink 'index.mjs') -PathType Leaf)) {
+                $issues.Add('restored-link-entry-missing')
             }
+            $restoredVer = $null
+            try { $restoredVer = ([string](Read-ZhiyinJsonUtf8 (Join-Path $officialLink 'package.json')).version).Trim() } catch {}
+            if ($restoredVer -cne $oldVersion) { $issues.Add("restored-version-mismatch:$restoredVer") }
         }
-        if ($state.createdNew -and (Test-Path -LiteralPath $newStableDir)) {
+        if ($state.createdNew -and (Test-ZhiyinPathPresent $newStableDir)) {
             $issues.Add('new-stable-dir-remained')
         }
 

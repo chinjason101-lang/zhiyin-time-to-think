@@ -83,8 +83,7 @@ function Assert-DiskSpace([long]$RequiredBytes, [string]$Label) {
 
 function Resolve-BasePython {
     if ($PythonPath) {
-        if (-not (Test-Path -LiteralPath $PythonPath -PathType Leaf)) { throw "Python executable not found: $PythonPath" }
-        return [IO.Path]::GetFullPath($PythonPath)
+        return (Assert-ZhiyinPython312x64 -PythonPath $PythonPath -Source '-PythonPath')
     }
     $py = Find-ZhiyinTool -Name 'python.exe' -DshHome $DshHome -EnvVar 'ZHIYIN_PYTHON_PATH' -ConfigKey 'python' -ExtraDirs @(
         (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312'),
@@ -92,9 +91,9 @@ function Resolve-BasePython {
         'C:\Python312'
     )
     if (-not $py) {
-        throw "Python 3.12 (64-bit) is required for optional Local ASR setup. Install it with: winget install Python.Python.3.12"
+        throw "Python 3.12 (64-bit) is required for optional Local ASR setup. Install it with: winget install Python.Python.3.12, or pass -PythonPath '<path-to-python312-x64>\python.exe'."
     }
-    return $py
+    return (Assert-ZhiyinPython312x64 -PythonPath $py -Source 'auto-detected Python')
 }
 
 # Stage 1: Native runtime binaries (download or extract from local zip + strict SHA-256 verification)
@@ -137,12 +136,15 @@ if ($NativeZip) {
 # Stage 2: Python 3.12 isolated venv & pinned CPU dependencies
 if ($SetupVenv) {
     Assert-DiskSpace (2GB) 'Local ASR Python venv'
-    $basePy = Resolve-BasePython
-    if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
+    if (Test-Path -LiteralPath $venvPython -PathType Leaf) {
+        $null = Assert-ZhiyinPython312x64 -PythonPath $venvPython -Source 'existing Local ASR venv'
+    } else {
+        $basePy = Resolve-BasePython
         Write-Host "Creating Python virtual environment in $venvDir ..." -ForegroundColor Cyan
         $null = New-Item -ItemType Directory -Force -Path $localAsrRoot
         & $basePy -m venv $venvDir
         if ($LASTEXITCODE -ne 0) { throw "Failed to create Python venv at $venvDir" }
+        $null = Assert-ZhiyinPython312x64 -PythonPath $venvPython -Source 'created Local ASR venv'
     }
     Write-Host "Installing pinned CPU PyTorch & Local ASR Python packages ..." -ForegroundColor Cyan
     & $venvPython -m pip install --upgrade pip
@@ -168,7 +170,11 @@ if ($FetchModels) {
         if ($LASTEXITCODE -ne 0) { throw 'git checkout pinned FireRedASR2S commit failed' }
     }
 
-    $pyForHf = if (Test-Path -LiteralPath $venvPython -PathType Leaf) { $venvPython } else { Resolve-BasePython }
+    $pyForHf = if (Test-Path -LiteralPath $venvPython -PathType Leaf) {
+        Assert-ZhiyinPython312x64 -PythonPath $venvPython -Source 'existing Local ASR venv'
+    } else {
+        Resolve-BasePython
+    }
     if ($HfEndpoint) { $env:HF_ENDPOINT = $HfEndpoint }
     $dlScript = @'
 import json, os, sys
@@ -257,7 +263,7 @@ if ($ConvertGguf) {
             $prevEap = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
             try {
-                $dirtyStatus = @(& $gitExe -C $crispSourceDir status --porcelain 2>$null)
+                $dirtyStatus = @(& $gitExe -C $crispSourceDir status --porcelain --untracked-files=all 2>$null | Where-Object { $_ -and ([string]$_).Trim() })
                 $statusCode = $LASTEXITCODE
             } finally {
                 $ErrorActionPreference = $prevEap
@@ -303,12 +309,15 @@ if ($ConvertGguf) {
                 $prevEap = $ErrorActionPreference
                 $ErrorActionPreference = 'Continue'
                 try {
-                    & $gitExe -C $crispSourceDir checkout --detach $crispPinnedCommit
+                    $coOut = @(& $gitExe -C $crispSourceDir checkout --no-overwrite-ignore --detach $crispPinnedCommit 2>&1)
                     $coCode = $LASTEXITCODE
                 } finally {
                     $ErrorActionPreference = $prevEap
                 }
-                if ($coCode -ne 0) { throw "git checkout pinned CrispASR commit $crispPinnedCommit failed" }
+                if ($coCode -ne 0) {
+                    $coDetail = ($coOut | ForEach-Object { [string]$_ }) -join ' '
+                    throw "git checkout --no-overwrite-ignore pinned CrispASR commit $crispPinnedCommit failed (existing files preserved without cleanup): $coDetail. Resolve conflicting local or ignored files manually, or pass -CrispAsrDir '<path>' explicitly."
+                }
                 $prevEap = $ErrorActionPreference
                 $ErrorActionPreference = 'Continue'
                 try {
@@ -334,7 +343,11 @@ if ($ConvertGguf) {
         if ((Read-ZhiyinTextUtf8 $crispConvScript) -notmatch 'def\s+shorten_name\s*\(') {
             throw "CrispASR conversion script does not contain required shorten_name function: $crispConvScript"
         }
-        $pyForConv = if (Test-Path -LiteralPath $venvPython -PathType Leaf) { $venvPython } else { Resolve-BasePython }
+        $pyForConv = if (Test-Path -LiteralPath $venvPython -PathType Leaf) {
+            Assert-ZhiyinPython312x64 -PythonPath $venvPython -Source 'existing Local ASR venv'
+        } else {
+            Resolve-BasePython
+        }
         if (Test-Path -LiteralPath $ggufPath) { Remove-Item -LiteralPath $ggufPath -Force }
         if (Test-Path -LiteralPath $ggufReportPath) { Remove-Item -LiteralPath $ggufReportPath -Force }
         Write-Host "Converting FireRedASR2-AED checkpoint to verified FP32 GGUF (4.73 GB)..." -ForegroundColor Cyan

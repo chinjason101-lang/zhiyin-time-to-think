@@ -94,8 +94,8 @@
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
    ```
-   *（如需配置便携工具 `bins` 或可选本机回环代理，建议在首次启动 DSH NEXT 前写入 `<DSH_HOME>\video-v2\config.json`；若在宿主运行后修改，需重启 DSH NEXT 生效。提前说明：如已安装较早注册的 `dsh-video-storyboard`，知音的 `cordis.patch.yml` 会请求禁用它以避免工具冲突。）*
-4. **持久安装插件**（安装前请先完全退出 DSH NEXT Desktop；自动调用 DSH 官方 bundle 注册并做事务备份与核验回滚——若回滚无法确认则保留事务证据目录；也可在完成 `doctor.ps1` 检查并确认当前运行宿主即目标实例后，通过 DSH 原生 `install_bundle` 安装 `<repo>\plugin`）：
+   *（先首次启动一次 DSH NEXT 初始化数据目录后，如需配置便携工具 `bins` 或可选本机回环代理，建议在首次加载知音插件前写入 `<DSH_HOME>\video-v2\config.json`；若在插件已加载后修改，需重启 DSH NEXT 生效。提前说明：如已安装较早注册的 `dsh-video-storyboard`，知音的 `cordis.patch.yml` 会请求禁用它以避免工具冲突。）*
+4. **持久安装插件**（安装前请先完全退出 DSH NEXT Desktop；默认调用 DSH 官方 bundle 注册，离线回退走不写 `pnpm-lock.yaml` 的事务路径；遇到普通目录、无法确认的链接目标、目标目录冲突、新版或不可比较版本均会在修改前安全停止并保留现场，失败回滚仅清理本次事务新建对象；也可在完成 `doctor.ps1` 检查并确认当前运行宿主即目标实例后，通过 DSH 原生 `install_bundle` 安装 `<repo>\plugin`）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/install.ps1
    ```

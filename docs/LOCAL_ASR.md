@@ -7,7 +7,7 @@ Local ASR (`CrispASR` + `FireRedASR2-AED` FP32 GGUF + `FireRedVAD`) is **100% op
 - **OS**: Windows x64
 - **Free Physical RAM**: **>= 9 GiB** available during inference (`requiredPhysicalGiB: 9` in `plugin/audio/gateway/config.json`)
 - **Disk Space**: ~12 GB free (4.73 GB PyTorch checkpoint + 4.73 GB FP32 GGUF + Python venv)
-- **Tools**: **Python 3.12 (64-bit)** (`winget install Python.Python.3.12`) and **Git** (`winget install Git.Git`)
+- **Tools**: **Python 3.12 (64-bit)** (`winget install Python.Python.3.12`) and **Git** (`winget install Git.Git`). `scripts/setup-local-asr.ps1` verifies that the selected Python interpreter is runnable and strictly 64-bit Python 3.12. If you have multiple Python versions, portable installs, or hit the WindowsApps Store alias, pass `-PythonPath "<path-to-python312-x64>\python.exe"` explicitly.
 - **Windows Path Length (`MAX_PATH`, 260 chars)**: On Windows systems where long paths (`LongPathsEnabled`) are not enabled, installing `torch==2.10.0` into `<DSH_HOME>\video-v2\local-asr\venv\` unpacks deep C++ header paths (~161 characters below `<DSH_HOME>`). In real testing, a deeply nested `DSH_HOME` (~95+ characters) caused `pip install torch==2.10.0` to fail with `OSError: [Errno 2] No such file or directory`. Keep `DSH_HOME` at a short path (such as standard `C:\Users\<user>\.dsh` or `D:\DSH-Data`). Neither `setup-local-asr.ps1` nor an AI Agent will automatically modify Windows registry or system path-length settings; if you intentionally need a deeper path, evaluate enabling Windows long paths manually yourself.
 
 ## Target Directory Layout
@@ -34,7 +34,7 @@ Local ASR assets live outside the plugin version directory so plugin upgrades ne
 
 ## Option A: Guided One-Command Bootstrap (Avoid Duplicate ZIP Downloads)
 
-`scripts/setup-local-asr.ps1` auto-discovers your `DSH_HOME` (pass `-DshHome "<chosen>"` when multiple instances exist), checks free disk space, pins and verifies `CrispStrobe/CrispASR` at commit `fc2547e8609ba66b533eb7bf4aaa2a4f90dd795f` in the default managed `source\CrispASR` directory before GGUF conversion (refusing to overwrite uncommitted local changes, and never modifying a directory explicitly passed via `-CrispAsrDir`), verifies SHA-256 hashes during installation against `plugin/audio/gateway/model-verification.json`, preserves existing `bins`/`network` keys in `config.json` (UTF-8), and is resumable if interrupted. Choose the command matching whether you already downloaded the official Release ZIP:
+`scripts/setup-local-asr.ps1` auto-discovers your `DSH_HOME` (pass `-DshHome "<chosen>"` when multiple instances exist), checks free disk space, validates runnable 64-bit Python 3.12 (refusing WindowsApps aliases, wrong versions, or unusable executables), pins and verifies `CrispStrobe/CrispASR` at commit `fc2547e8609ba66b533eb7bf4aaa2a4f90dd795f` in the default managed `source\CrispASR` directory before GGUF conversion (using `git status --porcelain --untracked-files=all` and `git checkout --no-overwrite-ignore --detach`—never cleaning user files, never modifying Git config, not blocking on conflict-free ignored files, and never modifying a directory explicitly passed via `-CrispAsrDir`), verifies SHA-256 hashes during installation against `plugin/audio/gateway/model-verification.json`, preserves existing `bins`/`network` keys in `config.json` (UTF-8), and is resumable if interrupted. Choose the command matching whether you already downloaded the official Release ZIP:
 
 1. **Already downloaded & verified `zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip`** *(reuses your local ZIP via `-NativeZip` without re-downloading)*:
    ```powershell
@@ -53,16 +53,17 @@ Users in mainland China can add `-HfEndpoint "https://hf-mirror.com"` to either 
 powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -All -HfEndpoint "https://hf-mirror.com"
 ```
 
-## Three Distinct Verification Levels & Activating in DSH NEXT
+## Distinct Verification Levels & Activating in DSH NEXT
 
-1. **Install-Time Integrity Verification**: `-NativeZip` / `-DownloadNative`, `-FetchModels`, and `-ConvertGguf` compute and verify full **SHA-256** hashes for all 4 native binaries, upstream AED/VAD checkpoints, and the converted 4.73 GB FP32 GGUF against `plugin/audio/gateway/model-verification.json`.
-2. **Fast Offline Readiness Check (`-VerifyOnly`)**:
+1. **Install-Time Integrity Verification**: `-NativeZip` / `-DownloadNative`, `-FetchModels`, and `-ConvertGguf` verify full **SHA-256** hashes for all 4 native binaries, upstream AED/VAD checkpoints, and the converted 4.73 GB FP32 GGUF against `plugin/audio/gateway/model-verification.json`. *(For a self-provided `-NativeZip`, compare the whole ZIP's SHA-256 against `SHA256SUMS.txt` first; the local `-NativeZip` branch verifies the 4 extracted native files after unpacking.)*
+2. **Basic File Detection (`doctor.ps1`)**: `doctor.ps1` `localAsrOptional` checks only native file presence and GGUF byte length—it does **not** verify hashes, Python dependencies, or live loading.
+3. **Fast Offline Component Check (`-VerifyOnly`)**:
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -VerifyOnly
    ```
-   Confirm `"ready": true` and every returned `checks` entry is `true`. *(For speed, `-VerifyOnly` re-hashes the 4 native binaries, verifies GGUF expected byte length `4,731,743,648`, and checks presence of VAD/tokenizer/source/venv—it does **not** re-hash the 4.73 GB GGUF file on every check.)*
-3. **Live Host Recognition & Explicit Local ASR Usage**:
-   - Because `localAsr` paths in `<DSH_HOME>\video-v2\config.json` (minimal example below) are read when the plugin loads, **restart DSH NEXT Desktop** after setup (with user approval), then run `scripts/doctor.ps1 -Json` and confirm `runtime.localAsrReady == true`:
+   Confirm `"ready": true` and every returned `checks` entry is `true`. *(For speed, `-VerifyOnly` re-hashes the 4 native binaries, verifies GGUF expected byte length `4,731,743,648`, and checks presence of VAD/tokenizer/source/venv—it does **not** re-hash the 4.73 GB GGUF file on every check and does **not** execute inference.)*
+4. **Live Host Load & Recognition**:
+   - Because `localAsr` paths in `<DSH_HOME>\video-v2\config.json` (minimal example below) are read when the plugin loads, **restart DSH NEXT Desktop** after setup (with user approval), then run `scripts/doctor.ps1 -Json` and confirm `runtimeLoaded == true` and `runtime.localAsrReady == true`:
      ```json
      {
        "localAsr": {
@@ -73,7 +74,7 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -All -HfEnd
        }
      }
      ```
-   - When both Cloud ASR and Local ASR are ready, ordinary prompts still default to Cloud ASR. To explicitly use Local ASR in chat, say: *"请使用本地 ASR 总结这个视频：<link>"* / *"Summarize this video using Local ASR: <link>"*.
+5. **Actual Inference Success**: Confirming real transcription works end-to-end requires running an actual Local ASR task. When both Cloud ASR and Local ASR are ready, ordinary prompts still default to Cloud ASR. To explicitly use Local ASR in chat, say: *"请使用本地 ASR 总结这个视频：<link>"* / *"Summarize this video using Local ASR: <link>"*.
 
 ## Option B: Step-by-Step / Offline Control
 
