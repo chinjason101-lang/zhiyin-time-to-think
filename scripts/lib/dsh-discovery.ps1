@@ -270,24 +270,59 @@ function Assert-ZhiyinPython312x64 {
     return $fullPath
 }
 
+# A directory or reparse point at the lock path is neither a regular backup
+# source nor evidence that a previously absent file was restored to absence.
+function Test-ZhiyinLockfilePresent([string]$Path) {
+    try {
+        $attrs = [IO.File]::GetAttributes($Path)
+    } catch [IO.FileNotFoundException] {
+        return $false
+    } catch [IO.DirectoryNotFoundException] {
+        return $false
+    }
+    if ($attrs -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected directory or link at lockfile path '$Path'. Inspect manually."
+    }
+    return $true
+}
+
+function Restore-ZhiyinLockfile {
+    param([string]$Path, [string]$TxDir, [bool]$HadLockfile, [byte[]]$OriginalBytes, [string]$OriginalHash)
+    $present = Test-ZhiyinLockfilePresent $Path
+    $withdrawn = Join-Path $TxDir 'pnpm-lock.yaml.withdrawn'
+    if (-not $HadLockfile) {
+        # Never delete after a best-effort copy. Move without overwriting a prior withdrawal.
+        if ($present) { [IO.File]::Move($Path, $withdrawn) }
+        return
+    }
+    if ($present -and (Get-ZhiyinFileSha256 $Path) -eq $OriginalHash) { return }
+    if ($present -and (Test-ZhiyinPathPresent $withdrawn)) {
+        throw "Cannot overwrite existing lockfile withdrawal '$withdrawn'."
+    }
+    $temp = Join-Path ([IO.Path]::GetDirectoryName($Path)) ('.zhiyin-lock-rb-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    [IO.File]::WriteAllBytes($temp, $OriginalBytes)
+    if ($present) {
+        [IO.File]::Replace($temp, $Path, $withdrawn, $false)
+    } else {
+        [IO.File]::Move($temp, $Path)
+    }
+}
+
 function Resolve-ZhiyinDepSpecTarget([string]$DepSpec, [string]$ProfileDir) {
     if (-not $DepSpec) { return $null }
-    $spec = $DepSpec.Trim()
-    if (-not $spec) { return $null }
-    $rawPath = $null
-    if ($spec -match '^(?i)link:(.+)$') {
-        $rawPath = $Matches[1].Trim()
-    } elseif ($spec -match '^(?i)file:///(.+)$') {
-        $rawPath = $Matches[1].Trim() -replace '/', '\'
-    } elseif ($spec -match '^(?i)file:(.+)$') {
-        $rawPath = $Matches[1].Trim()
+    if ($DepSpec -cne $DepSpec.Trim()) { return $null }
+    $spec = $DepSpec
+    if ($spec -match '^(?:link:|file:///|file:)(.+)$') {
+        $rawPath = $Matches[1]
     } elseif ([IO.Path]::IsPathRooted($spec)) {
         $rawPath = $spec
     } else {
         return $null
     }
-    if (-not $rawPath) { return $null }
+    if ($rawPath -cne $rawPath.Trim() -or $rawPath -match '[\x00-\x1f]') { return $null }
     $normalizedRaw = $rawPath -replace '/', '\'
+    # Drive-relative and current-drive-rooted paths depend on the invoking process.
+    if ($normalizedRaw -match '^(?:[A-Za-z]:(?!\\)|\\(?!\\))') { return $null }
     try {
         if ([IO.Path]::IsPathRooted($normalizedRaw)) {
             return (Normalize-ZhiyinPath $normalizedRaw)
@@ -329,7 +364,8 @@ function ConvertFrom-ZhiyinYamlScalar([string]$Raw) {
     # Unquoted scalar: strip trailing inline comment only when preceded by whitespace.
     $unquoted = ($s -replace '\s+#.*$', '').Trim()
     if (-not $unquoted) { return $null }
-    if ($unquoted -match '["'']') { return $null }
+    # An apostrophe inside a plain path (e.g. O'Brien) is literal YAML.
+    if ($unquoted -match '"|:\s') { return $null }
     return $unquoted
 }
 
@@ -345,219 +381,130 @@ function Get-ZhiyinPnpmLockDependencyRecord([string]$LockText, [string]$PkgName)
         }
     }
     if (-not $LockText) { return (& $fail 'lockfile-empty') }
-    $lines = $LockText -split "\r?\n"
-
-    $mode = 'top'
-    $importersIndent = -1
-    $importersChildIndent = -1
-    $rootImporterIndent = -1
-    $rootSectionIndent = -1
-    $depsIndent = -1
-    $depKeyIndent = -1
-    $pkgIndent = -1
-    $fieldIndent = -1
-    $activeScope = $null
-
-    $matchesFound = 0
-    $matchedScope = $null
+    # Read only the mappings on the path to a direct root dependency.
+    # Each frame owns its key indentation and its children's common indentation.
+    $stack = [Collections.Generic.Stack[object]]::new()
+    $topKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $stack.Push(@{ mode = 'top'; indent = -1; child = 0; keys = $topKeys })
+    $lockVersion = $null
+    $scope = $null
     $specifier = $null
     $version = $null
-    $specSeen = $false
-    $verSeen = $false
-    $inlineScalarMode = $false
+    $legacyScalar = $false
+    $legacySpec = $null
+    $kvPattern = '^(''(?:[^'']|'''')*''|"(?:[^"\\]|\\.)*"|[^:#]+?) *:(?:[ \t]+(.*))?$'
 
-    $kvPattern = '^(''(?:[^'']|'''')*''|"(?:[^"\\]|\\.)*"|[^:#]+?)\s*:(?:\s+(.*)|\s*)$'
+    foreach ($line in ($LockText -split "\r?\n")) {
+        if ($line -match '^ *(?:#.*)?$') { continue }
+        if ($line -match '^ *\t') { return (& $fail 'tab-indentation-unsupported') }
+        $text = $line.TrimStart(' ')
+        $indent = $line.Length - $text.Length
 
-    foreach ($line in $lines) {
-        if ($line -match '^\s*(?:#.*)?$') { continue }
-        if ($line -match '^\t' -or $line -match '^ +\t') {
-            return (& $fail 'tab-indentation-unsupported')
-        }
-        $trimmedStart = $line.TrimStart(' ')
-        $indent = $line.Length - $trimmedStart.Length
-
-        # Unwind nested scopes when indentation drops back.
-        if ($mode -eq 'pkg' -and $indent -le $pkgIndent) {
-            $mode = 'deps'
-            $pkgIndent = -1
-            $fieldIndent = -1
-        }
-        if ($mode -eq 'deps' -and $indent -le $depsIndent) {
-            if ($activeScope -eq 'importers') {
-                $mode = 'root-importer'
-            } else {
-                $mode = 'top'
-                $activeScope = $null
-            }
-            $depsIndent = -1
-            $depKeyIndent = -1
-        }
-        if ($mode -eq 'root-importer' -and $indent -le $rootImporterIndent) {
-            $mode = 'importers'
-            $rootImporterIndent = -1
-            $rootSectionIndent = -1
-        }
-        if ($mode -eq 'importers' -and $indent -le $importersIndent) {
-            $mode = 'top'
-            $importersIndent = -1
-            $importersChildIndent = -1
-            $activeScope = $null
-        }
-        if ($mode -eq 'skip-importer' -and $indent -le $importersChildIndent) {
-            $mode = 'importers'
-        }
-        if ($mode -eq 'skip-root-section' -and $indent -le $rootSectionIndent) {
-            $mode = 'root-importer'
-        }
-        if ($mode -eq 'skip-top-section' -and $indent -eq 0) {
-            $mode = 'top'
-        }
-
-        if ($mode -eq 'skip-importer' -or $mode -eq 'skip-root-section' -or $mode -eq 'skip-top-section') {
-            continue
-        }
-
-        if ($trimmedStart -notmatch $kvPattern) {
-            if ($mode -eq 'pkg' -or $mode -eq 'deps') {
-                return (& $fail "unparseable-line-in-$mode")
-            }
-            continue
-        }
-        $rawKey = $Matches[1].Trim()
-        $rawVal = if ($null -ne $Matches[2]) { $Matches[2].Trim() } else { '' }
+        # A single line can close a skipped subtree AND several ancestors.
+        while ($indent -le $stack.Peek().indent) { $null = $stack.Pop() }
+        $parent = $stack.Peek()
+        if ($parent.mode -eq 'skip') { continue }
+        if ($parent.mode -eq 'scalar') { return (& $fail 'nested-scalar') }
+        if ($parent.child -lt 0) { $parent.child = $indent }
+        if ($indent -ne $parent.child) { return (& $fail "misaligned-$($parent.mode)") }
+        if ($text -notmatch $kvPattern) { return (& $fail "invalid-$($parent.mode)-entry") }
+        $rawKey = $Matches[1]
+        $value = [string]$Matches[2]
+        if ($value.StartsWith('#')) { $value = '' }
         $key = ConvertFrom-ZhiyinYamlScalar $rawKey
-        if ($null -eq $key) {
-            if ($mode -eq 'pkg' -or $mode -eq 'deps') {
-                return (& $fail "unparseable-key-in-$mode")
-            }
-            continue
-        }
-        $valNoComment = if ($rawVal -and $rawVal -notmatch '^#') { $rawVal } else { '' }
+        if (-not $key -or $key -ceq '<<') { return (& $fail 'unsupported-key') }
+        if (-not $parent.keys.Add($key)) { return (& $fail "duplicate-$($parent.mode)-key") }
 
-        switch ($mode) {
+        $next = 'skip'
+        switch ($parent.mode) {
             'top' {
-                if ($indent -ne 0) { continue }
-                if ($key -ceq 'importers') {
-                    if ($valNoComment) { return (& $fail 'unparseable-inline-importers-section') }
-                    $mode = 'importers'
-                    $importersIndent = $indent
-                    $importersChildIndent = -1
-                    $activeScope = 'importers'
+                if ($key -ceq 'lockfileVersion') {
+                    $lockVersion = ConvertFrom-ZhiyinYamlScalar $value
+                    if (-not $lockVersion) { return (& $fail 'invalid-lockfile-version') }
+                    $next = 'scalar'
+                } elseif ($key -ceq 'importers') {
+                    $next = 'importers'
                 } elseif ($key -ceq 'dependencies') {
-                    if ($valNoComment) { return (& $fail 'unparseable-inline-dependencies-section') }
-                    $mode = 'deps'
-                    $depsIndent = $indent
-                    $depKeyIndent = -1
-                    $activeScope = 'root-dependencies'
-                } else {
-                    $mode = 'skip-top-section'
+                    $next = 'deps'
+                } elseif ($key -ceq 'specifiers') {
+                    $next = 'specifiers'
                 }
             }
             'importers' {
-                if ($importersChildIndent -eq -1) { $importersChildIndent = $indent }
-                if ($indent -ne $importersChildIndent) {
-                    return (& $fail 'misaligned-importer-entry')
-                }
-                if ($key -ceq '.') {
-                    if ($valNoComment -eq '{}' -or $valNoComment -match '^\{\}\s+#') {
-                        $mode = 'skip-importer'
-                    } elseif ($valNoComment) {
-                        return (& $fail 'unparseable-inline-root-importer')
-                    } else {
-                        $mode = 'root-importer'
-                        $rootImporterIndent = $indent
-                        $rootSectionIndent = -1
-                    }
-                } else {
-                    $mode = 'skip-importer'
-                }
+                if ($key -ceq '.') { $next = 'root' }
             }
-            'root-importer' {
-                if ($rootSectionIndent -eq -1) { $rootSectionIndent = $indent }
-                if ($indent -ne $rootSectionIndent) {
-                    return (& $fail 'misaligned-root-importer-section')
-                }
-                if ($key -ceq 'dependencies') {
-                    if ($valNoComment -eq '{}' -or $valNoComment -match '^\{\}\s+#') {
-                        $mode = 'skip-root-section'
-                    } elseif ($valNoComment) {
-                        return (& $fail 'unparseable-inline-dependencies-section')
-                    } else {
-                        $mode = 'deps'
-                        $depsIndent = $indent
-                        $depKeyIndent = -1
-                    }
-                } else {
-                    $mode = 'skip-root-section'
+            'root' {
+                if ($key -ceq 'dependencies') { $next = 'deps' }
+                if ($key -ceq 'specifiers') { return (& $fail 'mixed-root-specifiers') }
+            }
+            'other-deps' {
+                if ($key.Equals($PkgName)) { return (& $fail 'conflicting-root-dependency') }
+            }
+            'specifiers' {
+                if ($key.Equals($PkgName)) {
+                    $legacySpec = ConvertFrom-ZhiyinYamlScalar $value
+                    if (-not $legacySpec) { return (& $fail 'invalid-legacy-specifier') }
+                    $next = 'scalar'
                 }
             }
             'deps' {
-                if ($depKeyIndent -eq -1) { $depKeyIndent = $indent }
-                if ($indent -ne $depKeyIndent) {
-                    if ($indent -lt $depKeyIndent) {
-                        return (& $fail 'misaligned-dependency-entry')
-                    }
-                    # Nested field belonging to a non-target sibling dependency.
-                    continue
-                }
-                if ($key -ceq $PkgName) {
-                    $matchesFound++
-                    if ($matchesFound -gt 1) {
-                        return (& $fail 'duplicate-dependency-entry')
-                    }
-                    $matchedScope = $activeScope
-                    if ($valNoComment) {
-                        if ($activeScope -eq 'importers') {
-                            return (& $fail 'unparseable-inline-dependency-entry')
-                        }
-                        $scalarVal = ConvertFrom-ZhiyinYamlScalar $valNoComment
-                        if ($null -eq $scalarVal) {
-                            return (& $fail 'unparseable-inline-dependency-entry')
-                        }
-                        $specifier = $scalarVal
-                        $version = $scalarVal
-                        $specSeen = $true
-                        $verSeen = $true
-                        $inlineScalarMode = $true
-                    } else {
-                        $mode = 'pkg'
-                        $pkgIndent = $indent
-                        $fieldIndent = -1
+                if ($key.Equals($PkgName)) {
+                    if ($scope) { return (& $fail 'duplicate-dependency-entry') }
+                    $scope = if ($parent.indent -eq 0) { 'root-dependencies' } else { 'importers' }
+                    $next = 'fields'
+                    if ($value -and $scope -eq 'root-dependencies') {
+                        $version = ConvertFrom-ZhiyinYamlScalar $value
+                        $legacyScalar = $true
+                        $next = 'scalar'
                     }
                 }
             }
-            'pkg' {
-                if ($fieldIndent -eq -1) { $fieldIndent = $indent }
-                if ($indent -ne $fieldIndent) {
-                    return (& $fail 'unsupported-nested-or-misaligned-dependency-field')
-                }
+            'fields' {
                 if ($key -ceq 'specifier') {
-                    if ($specSeen) { return (& $fail 'duplicate-specifier-field') }
-                    $scalarVal = ConvertFrom-ZhiyinYamlScalar $valNoComment
-                    if ($null -eq $scalarVal) { return (& $fail 'unparseable-specifier-value') }
-                    $specifier = $scalarVal
-                    $specSeen = $true
+                    $specifier = ConvertFrom-ZhiyinYamlScalar $value
                 } elseif ($key -ceq 'version') {
-                    if ($verSeen) { return (& $fail 'duplicate-version-field') }
-                    $scalarVal = ConvertFrom-ZhiyinYamlScalar $valNoComment
-                    if ($null -eq $scalarVal) { return (& $fail 'unparseable-version-value') }
-                    $version = $scalarVal
-                    $verSeen = $true
+                    $version = ConvertFrom-ZhiyinYamlScalar $value
+                } else {
+                    return (& $fail 'unsupported-dependency-field')
                 }
+                $next = 'scalar'
             }
         }
+
+        if ($parent.mode -in 'top', 'root' -and $key -cin 'devDependencies', 'optionalDependencies') {
+            if ($value -notmatch '^\{\}(?:\s+#.*)?$') { $next = 'other-deps' }
+        }
+        $frame = @{ mode = $next; indent = $indent; child = -1 }
+        if ($next -notin 'skip', 'scalar') {
+            if ($value) { return (& $fail "unsupported-inline-$next") }
+            $frame.keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        }
+        $stack.Push($frame)
     }
 
-    if ($matchesFound -eq 0) {
-        return (& $fail 'dependency-entry-not-found')
+    # Decide the format only after reading the whole document, in either key order.
+    if ($topKeys.Contains('importers')) {
+        if ($topKeys.Contains('dependencies') -or $topKeys.Contains('specifiers') -or
+            $topKeys.Contains('devDependencies') -or $topKeys.Contains('optionalDependencies')) {
+            return (& $fail 'mixed-lockfile-layouts')
+        }
+    } elseif ($lockVersion -and $lockVersion -notmatch '^[56](?:\.\d+)?$') {
+        return (& $fail 'expected-importers')
     }
-    if (-not $inlineScalarMode -and (-not $specSeen -or -not $verSeen -or -not $specifier -or -not $version)) {
-        return (& $fail 'missing-specifier-or-version')
+    if (-not $scope) { return (& $fail 'dependency-entry-not-found') }
+    if ($legacyScalar -and $lockVersion -match '^6(?:\.|$)') { return (& $fail 'expected-dependency-fields') }
+    if ($topKeys.Contains('specifiers')) {
+        if (-not $legacyScalar -or -not $legacySpec) { return (& $fail 'ambiguous-legacy-specifier') }
+        $specifier = $legacySpec
+    } elseif ($legacyScalar) {
+        # Only the old single-value layout represents both paths with one scalar.
+        $specifier = $version
     }
+    if (-not $specifier -or -not $version) { return (& $fail 'missing-specifier-or-version') }
     return [pscustomobject]@{
         ok = $true
         reason = $null
-        scope = $matchedScope
+        scope = $scope
         specifier = $specifier
         version = $version
     }
@@ -639,7 +586,7 @@ function Assert-ZhiyinDeployedState {
 
     if ($RequireLockfile) {
         $lockPath = Join-Path $ProfileDir 'pnpm-lock.yaml'
-        if (-not (Test-Path -LiteralPath $lockPath -PathType Leaf)) {
+        if (-not (Test-ZhiyinLockfilePresent $lockPath)) {
             throw "Deployment verification failed: official CLI path requires lockfile at '$lockPath'."
         }
         $lockText = Read-ZhiyinTextUtf8 $lockPath

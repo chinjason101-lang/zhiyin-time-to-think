@@ -73,8 +73,10 @@ $originalPkgSha256 = Get-ZhiyinFileSha256 $profilePkgPath
 $backupPkgPath = Join-Path $txDir 'package.json.original'
 [IO.File]::WriteAllBytes($backupPkgPath, $originalPkgBytes)
 
-$hadLockfile = Test-Path -LiteralPath $profileLockPath -PathType Leaf
-$originalLockBytes = if ($hadLockfile) { [IO.File]::ReadAllBytes($profileLockPath) } else { $null }
+$hadLockfile = Test-ZhiyinLockfilePresent $profileLockPath
+# Keep zero-length byte arrays intact across both PowerShell versions.
+$originalLockBytes = $null
+if ($hadLockfile) { $originalLockBytes = [IO.File]::ReadAllBytes($profileLockPath) }
 $originalLockSha256 = if ($hadLockfile) { Get-ZhiyinFileSha256 $profileLockPath } else { $null }
 if ($hadLockfile) { [IO.File]::WriteAllBytes((Join-Path $txDir 'pnpm-lock.yaml.original'), $originalLockBytes) }
 
@@ -271,20 +273,8 @@ try {
             }
 
             try {
-                if ($hadLockfile) {
-                    $needLockRestore = (-not (Test-Path -LiteralPath $profileLockPath -PathType Leaf)) -or ((Get-ZhiyinFileSha256 $profileLockPath) -ne $originalLockSha256)
-                    if ($needLockRestore) {
-                        $lockTmp = Join-Path $profileDir ('.zhiyin-lock-rb-' + [guid]::NewGuid().ToString('N') + '.tmp')
-                        [IO.File]::WriteAllBytes($lockTmp, $originalLockBytes)
-                        if (Test-Path -LiteralPath $profileLockPath -PathType Leaf) {
-                            [IO.File]::Replace($lockTmp, $profileLockPath, (Join-Path $txDir 'pnpm-lock.yaml.withdrawn'), $false)
-                        } else {
-                            Move-Item -LiteralPath $lockTmp -Destination $profileLockPath -Force
-                        }
-                    }
-                } elseif ($state.cliInvoked -and (Test-Path -LiteralPath $profileLockPath -PathType Leaf)) {
-                    Copy-Item -LiteralPath $profileLockPath -Destination (Join-Path $txDir 'pnpm-lock.yaml.withdrawn') -Force -ErrorAction SilentlyContinue
-                    Remove-Item -LiteralPath $profileLockPath -Force
+                if ($hadLockfile -or $state.cliInvoked) {
+                    Restore-ZhiyinLockfile -Path $profileLockPath -TxDir $txDir -HadLockfile $hadLockfile -OriginalBytes $originalLockBytes -OriginalHash $originalLockSha256
                 }
             } catch {
                 $issues.Add("pnpm-lock.yaml-restore-failed:$($_.Exception.Message)")
@@ -314,10 +304,14 @@ try {
             $issues.Add('package.json-sha256-mismatch')
         }
 
-        $lockOk = if ($hadLockfile) {
-            (Test-Path -LiteralPath $profileLockPath -PathType Leaf) -and ((Get-ZhiyinFileSha256 $profileLockPath) -eq $originalLockSha256)
-        } else {
-            -not (Test-Path -LiteralPath $profileLockPath -PathType Leaf)
+        $lockOk = $false
+        try {
+            $present = Test-ZhiyinLockfilePresent $profileLockPath
+            $lockOk = if ($hadLockfile) {
+                $present -and ((Get-ZhiyinFileSha256 $profileLockPath) -eq $originalLockSha256)
+            } else { -not $present }
+        } catch {
+            $issues.Add("pnpm-lock.yaml-verification-failed:$($_.Exception.Message)")
         }
         $state.lockfileRestored = $lockOk
         if (-not $lockOk) {
