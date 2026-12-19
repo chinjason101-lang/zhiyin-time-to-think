@@ -270,6 +270,125 @@ function Assert-ZhiyinPython312x64 {
     return $fullPath
 }
 
+function Resolve-ZhiyinDepSpecTarget([string]$DepSpec, [string]$ProfileDir) {
+    if (-not $DepSpec) { return $null }
+    $spec = $DepSpec.Trim()
+    if (-not $spec) { return $null }
+    $rawPath = $null
+    if ($spec -match '^(?i)link:(.+)$') {
+        $rawPath = $Matches[1].Trim()
+    } elseif ($spec -match '^(?i)file:///(.+)$') {
+        $rawPath = $Matches[1].Trim() -replace '/', '\'
+    } elseif ($spec -match '^(?i)file:(.+)$') {
+        $rawPath = $Matches[1].Trim()
+    } elseif ([IO.Path]::IsPathRooted($spec)) {
+        $rawPath = $spec
+    } else {
+        return $null
+    }
+    if (-not $rawPath) { return $null }
+    $normalizedRaw = $rawPath -replace '/', '\'
+    try {
+        if ([IO.Path]::IsPathRooted($normalizedRaw)) {
+            return (Normalize-ZhiyinPath $normalizedRaw)
+        }
+        return (Normalize-ZhiyinPath (Join-Path $ProfileDir $normalizedRaw))
+    } catch {
+        return $null
+    }
+}
+
+function Assert-ZhiyinDeployedState {
+    param(
+        [Parameter(Mandatory)][string]$ProfileDir,
+        [Parameter(Mandatory)][string]$PkgName,
+        [Parameter(Mandatory)][string]$ExpectedVersion,
+        [Parameter(Mandatory)][string]$ExpectedTargetDir,
+        [Parameter(Mandatory)][string]$OfficialLink,
+        [bool]$RequireLockfile = $false
+    )
+    $expectedNorm = Normalize-ZhiyinPath $ExpectedTargetDir
+    $linkInfo = Get-ZhiyinLinkInfo $OfficialLink
+    if (-not $linkInfo.exists -or -not $linkInfo.isDirectory -or -not $linkInfo.isReparsePoint -or ($linkInfo.linkType -cne 'Junction')) {
+        $actualKind = if (-not $linkInfo.exists) { 'missing' } elseif (-not $linkInfo.isReparsePoint) { 'plain-directory' } elseif ($linkInfo.linkType) { $linkInfo.linkType } else { 'unknown-reparse-point' }
+        throw "Deployment verification failed: official entry '$OfficialLink' is '$actualKind', expected Junction targeting '$expectedNorm'."
+    }
+    if (-not $linkInfo.targetFullPath -or ($linkInfo.targetFullPath.ToLowerInvariant() -ne $expectedNorm.ToLowerInvariant())) {
+        throw "Deployment verification failed: Junction '$OfficialLink' targets '$($linkInfo.targetFullPath)', expected '$expectedNorm'."
+    }
+    if (-not $linkInfo.targetExists -or -not $linkInfo.targetIsDirectory -or $linkInfo.targetIsReparsePoint) {
+        throw "Deployment verification failed: Junction target '$expectedNorm' is not an accessible physical directory."
+    }
+
+    $entryPath = Join-Path $OfficialLink 'index.mjs'
+    $patchPath = Join-Path $OfficialLink 'cordis.patch.yml'
+    $installedPkgPath = Join-Path $OfficialLink 'package.json'
+    if (-not (Test-Path -LiteralPath $entryPath -PathType Leaf)) {
+        throw "Deployment verification failed: plugin entry missing at '$entryPath'."
+    }
+    if (-not (Test-Path -LiteralPath $patchPath -PathType Leaf)) {
+        throw "Deployment verification failed: bundle patch missing at '$patchPath'."
+    }
+    if (-not (Test-Path -LiteralPath $installedPkgPath -PathType Leaf)) {
+        throw "Deployment verification failed: plugin package.json missing at '$installedPkgPath'."
+    }
+    $installedMeta = Read-ZhiyinJsonUtf8 $installedPkgPath
+    $installedName = if ($null -ne $installedMeta.PSObject.Properties['name'] -and $installedMeta.name) { ([string]$installedMeta.name).Trim() } else { '' }
+    $installedVer = if ($null -ne $installedMeta.PSObject.Properties['version'] -and $installedMeta.version) { ([string]$installedMeta.version).Trim() } else { '' }
+    if ($installedName -cne $PkgName) {
+        throw "Deployment verification failed: installed package name '$installedName' does not match '$PkgName'."
+    }
+    if ($installedVer -cne $ExpectedVersion) {
+        throw "Deployment verification failed: installed version '$installedVer' does not match expected '$ExpectedVersion'."
+    }
+
+    $profilePkgPath = Join-Path $ProfileDir 'package.json'
+    if (-not (Test-Path -LiteralPath $profilePkgPath -PathType Leaf)) {
+        throw "Deployment verification failed: profile package.json missing at '$profilePkgPath'."
+    }
+    $profilePkg = Read-ZhiyinJsonUtf8 $profilePkgPath
+    $bundles = if ($null -ne $profilePkg.PSObject.Properties['dsh'] -and $profilePkg.dsh -and
+        $null -ne $profilePkg.dsh.PSObject.Properties['profile'] -and $profilePkg.dsh.profile -and
+        $null -ne $profilePkg.dsh.profile.PSObject.Properties['bundles'] -and $profilePkg.dsh.profile.bundles) {
+        @($profilePkg.dsh.profile.bundles | ForEach-Object { [string]$_ })
+    } else {
+        @()
+    }
+    if (-not ($bundles -contains $PkgName)) {
+        throw "Deployment verification failed: '$PkgName' is not registered in dsh.profile.bundles."
+    }
+
+    $depSpec = if ($null -ne $profilePkg.PSObject.Properties['dependencies'] -and $profilePkg.dependencies -and
+        $null -ne $profilePkg.dependencies.PSObject.Properties[$PkgName]) {
+        [string]$profilePkg.dependencies.$PkgName
+    } else {
+        ''
+    }
+    if (-not $depSpec) {
+        throw "Deployment verification failed: '$PkgName' is missing from profile dependencies."
+    }
+    $depTarget = Resolve-ZhiyinDepSpecTarget -DepSpec $depSpec -ProfileDir $ProfileDir
+    if (-not $depTarget -or ($depTarget.ToLowerInvariant() -ne $expectedNorm.ToLowerInvariant())) {
+        throw "Deployment verification failed: dependency '$PkgName': '$depSpec' resolves to '$depTarget', expected '$expectedNorm'."
+    }
+
+    if ($RequireLockfile) {
+        $lockPath = Join-Path $ProfileDir 'pnpm-lock.yaml'
+        if (-not (Test-Path -LiteralPath $lockPath -PathType Leaf)) {
+            throw "Deployment verification failed: official CLI path requires lockfile at '$lockPath'."
+        }
+        $lockText = Read-ZhiyinTextUtf8 $lockPath
+        $escPkg = [regex]::Escape($PkgName)
+        if ($lockText -notmatch "(?m)^\s+$escPkg\s*:") {
+            throw "Deployment verification failed: '$PkgName' entry not found in '$lockPath'."
+        }
+        $leafDir = Split-Path -Leaf $expectedNorm
+        if (-not $lockText.Contains($leafDir)) {
+            throw "Deployment verification failed: '$lockPath' does not reference target directory '$leafDir'."
+        }
+    }
+}
+
 function Get-ZhiyinOsArchitecture {
     try {
         $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()

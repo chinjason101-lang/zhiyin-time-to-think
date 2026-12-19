@@ -90,7 +90,7 @@ Full step-by-step guide (including Alibaba Cloud Bailian API Key, Beijing worksp
    powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1
    ```
    *(After initializing DSH NEXT's data directory once, if you need portable `bins` paths or an optional loopback proxy in `<DSH_HOME>\video-v2\config.json`, write them before loading Zhiyin for the first time—or restart DSH NEXT after changing them. Note: if an earlier `dsh-video-storyboard` bundle is installed, Zhiyin's `cordis.patch.yml` requests disabling it to avoid tool collisions.)*
-4. **Install persistently** (quit DSH NEXT Desktop first; uses DSH NEXT's official bundle registration—or `transactional-fallback` without `pnpm-lock.yaml` when CLI is absent/offline—with pre-flight conflict/link/version stops, transactional backup, and ownership-only verified rollback preserving evidence if rollback cannot be confirmed; or after checking `doctor.ps1`, use DSH's native `install_bundle` against `<repo>\plugin` inside the matching DSH instance):
+4. **Install persistently** (quit DSH NEXT Desktop first; uses DSH NEXT's official bundle registration—or `transactional-fallback` without `pnpm-lock.yaml` when CLI is absent/offline—with pre-flight conflict/link/version stops, post-install deployment verification, and conservative failure recovery that restores backups without recursively deleting staging directories or unowned links/occupants, recording manual recovery steps when unverified; or after checking `doctor.ps1`, use DSH's native `install_bundle` against `<repo>\plugin` inside the matching DSH instance):
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/install.ps1
    ```

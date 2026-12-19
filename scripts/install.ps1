@@ -4,7 +4,7 @@
 .SYNOPSIS
   Transactional persistent installer for Zhiyin · Time to Think (dsh-video-v2) into DSH NEXT Desktop.
   Auto-discovers DSH_HOME and uses DSH NEXT's official plugin-cli / bundle registration when available,
-  with full atomic backup & rollback on failure.
+  with conservative transaction backup, config/lockfile recovery, and field preservation on failure.
 #>
 param(
     [string]$DshHome,
@@ -93,8 +93,13 @@ $state = [ordered]@{
     cliInvoked = $false
     updatedProfile = $false
     createdJunction = $false
+    profileRestored = $false
+    lockfileRestored = $false
+    linkRestored = $false
     rollbackVerified = $false
     rollbackIssues = @()
+    preservedPaths = @()
+    manualRecoverySteps = @()
     phase = 'prepared'
     at = (Get-Date).ToString('o')
 }
@@ -128,9 +133,6 @@ try {
         $state.phase = 'invoking-cli'
         Save-Tx
         $cliResult = Invoke-ZhiyinDshPluginCli -DshApp $dshApp -DshHome $DshHome -Arguments @('add', $stableDir)
-        $state.updatedProfile = $true
-        $state.createdJunction = (Test-Path -LiteralPath $officialLink)
-        Save-Tx
         if ($cliResult.exitCode -ne 0) {
             throw "DSH NEXT official plugin-cli failed (exit $($cliResult.exitCode)): $($cliResult.stderr) $($cliResult.stdout)"
         }
@@ -177,21 +179,10 @@ try {
         $state.createdJunction = $true; Save-Tx
     }
 
-    # Verify deployed integrity & bundle activation.
-    if (-not (Test-Path -LiteralPath (Join-Path $officialLink 'index.mjs') -PathType Leaf)) {
-        throw 'Deployed entry index.mjs missing'
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $officialLink 'cordis.patch.yml') -PathType Leaf)) {
-        throw 'Deployed bundle patch cordis.patch.yml missing'
-    }
-    $verifyPkg = Read-ZhiyinJsonUtf8 $profilePkgPath
-    $verifyBundles = if ($null -ne $verifyPkg.PSObject.Properties['dsh'] -and $verifyPkg.dsh -and
-        $null -ne $verifyPkg.dsh.PSObject.Properties['profile'] -and $verifyPkg.dsh.profile -and
-        $null -ne $verifyPkg.dsh.profile.PSObject.Properties['bundles']) { @($verifyPkg.dsh.profile.bundles) } else { @() }
-    if (-not ($verifyBundles -contains $pkgName)) {
-        throw "Bundle registration verification failed: $pkgName not found in dsh.profile.bundles"
-    }
-
+    # Verify deployed link type, target, files, version, dependencies, bundles, and CLI lockfile.
+    Assert-ZhiyinDeployedState -ProfileDir $profileDir -PkgName $pkgName -ExpectedVersion $version -ExpectedTargetDir $stableDir -OfficialLink $officialLink -RequireLockfile $useOfficialCli
+    $state.updatedProfile = $true
+    $state.createdJunction = $true
     $state.phase = 'installed'; Save-Tx
     Write-Output "ZHIYIN_INSTALL_OK version=$version method=$($state.method) dshHome=$DshHome target=$stableDir link=$officialLink tx=$txId"
 } catch {
@@ -211,77 +202,137 @@ try {
         throw "Install failed ($err). Rollback halted because the timed-out plugin-cli process could not be confirmed stopped. Preserve transaction evidence at $txDir and inspect profiles\desktop manually before retrying."
     }
 
+    $preserved = New-Object System.Collections.Generic.List[object]
+    $manualSteps = New-Object System.Collections.Generic.List[string]
+
     try {
+        # R1: Never delete any link or occupant whose ownership cannot be proven from path, type, or target alone.
         if ($state.cliInvoked -or $state.createdJunction) {
-            $curLink = Get-ZhiyinLinkInfo $officialLink
-            $isTxJunction = [bool]($curLink.exists -and $curLink.isDirectory -and $curLink.isReparsePoint -and
-                $curLink.targetFullPath -and ($curLink.targetFullPath.ToLowerInvariant() -eq $stableDir.ToLowerInvariant()))
-            if ($isTxJunction) {
-                [IO.Directory]::Delete($officialLink)
-            } elseif ($curLink.exists) {
-                # Never recursively delete an object whose ownership cannot be proven.
-                $issues.Add('unowned-official-link-preserved')
-            }
-        }
-
-        if ($state.cliInvoked -or $state.updatedProfile) {
-            $needPkgRestore = (-not (Test-Path -LiteralPath $profilePkgPath -PathType Leaf)) -or ((Get-ZhiyinFileSha256 $profilePkgPath) -ne $originalPkgSha256)
-            if ($needPkgRestore) {
-                if (Test-Path -LiteralPath $profilePkgPath -PathType Leaf) {
-                    Copy-Item -LiteralPath $profilePkgPath -Destination (Join-Path $txDir 'package.json.withdrawn') -Force -ErrorAction SilentlyContinue
-                }
-                $restoreTmp = Join-Path $profileDir ('.zhiyin-rollback-' + [guid]::NewGuid().ToString('N') + '.tmp')
-                [IO.File]::WriteAllBytes($restoreTmp, $originalPkgBytes)
-                if (Test-Path -LiteralPath $profilePkgPath -PathType Leaf) {
-                    [IO.File]::Replace($restoreTmp, $profilePkgPath, (Join-Path $txDir 'package.json.withdrawn'), $false)
-                } else {
-                    Move-Item -LiteralPath $restoreTmp -Destination $profilePkgPath -Force
-                }
-            }
-
-            if ($hadLockfile) {
-                $needLockRestore = (-not (Test-Path -LiteralPath $profileLockPath -PathType Leaf)) -or ((Get-ZhiyinFileSha256 $profileLockPath) -ne $originalLockSha256)
-                if ($needLockRestore) {
-                    $lockTmp = Join-Path $profileDir ('.zhiyin-lock-rb-' + [guid]::NewGuid().ToString('N') + '.tmp')
-                    [IO.File]::WriteAllBytes($lockTmp, $originalLockBytes)
-                    if (Test-Path -LiteralPath $profileLockPath -PathType Leaf) {
-                        [IO.File]::Replace($lockTmp, $profileLockPath, (Join-Path $txDir 'pnpm-lock.yaml.withdrawn'), $false)
+            try {
+                $curLink = Get-ZhiyinLinkInfo $officialLink
+                if ($curLink.exists) {
+                    if (-not $curLink.isDirectory -or -not $curLink.isReparsePoint) {
+                        $issues.Add('unowned-official-link-preserved')
+                        $issues.Add('unknown-occupant-at-official-link')
+                        $preserved.Add([ordered]@{
+                            path = $officialLink
+                            kind = 'non-link-occupant'
+                            reason = 'Official plugin path is occupied by a non-link object whose ownership cannot be proven; preserved untouched.'
+                        })
+                        $manualSteps.Add("Inspect '$officialLink' manually and remove or move it only after confirming it is not needed.")
+                    } elseif ($curLink.linkType -cne 'Junction') {
+                        $lt = if ($curLink.linkType) { $curLink.linkType } else { 'unknown-reparse-point' }
+                        $issues.Add('unowned-official-link-preserved')
+                        $issues.Add("non-junction-link-preserved:$lt")
+                        $preserved.Add([ordered]@{
+                            path = $officialLink
+                            kind = $lt
+                            target = $curLink.targetFullPath
+                            reason = "Link type '$lt' cannot be proven owned by this installation transaction; preserved untouched together with its target."
+                        })
+                        $manualSteps.Add("Inspect link '$officialLink' (type=$lt, target=$($curLink.targetFullPath)) and its target manually before removing anything.")
                     } else {
-                        Move-Item -LiteralPath $lockTmp -Destination $profileLockPath -Force
+                        $issues.Add('unowned-official-link-preserved')
+                        $issues.Add('unverifiable-junction-preserved')
+                        $preserved.Add([ordered]@{
+                            path = $officialLink
+                            kind = 'Junction'
+                            target = $curLink.targetFullPath
+                            reason = 'Junction ownership cannot be proven from path, type, or target alone; preserved untouched together with its target.'
+                        })
+                        $manualSteps.Add("Inspect Junction '$officialLink' (target=$($curLink.targetFullPath)) manually before removing it.")
                     }
                 }
-            } elseif ($state.cliInvoked -and (Test-Path -LiteralPath $profileLockPath -PathType Leaf)) {
-                Copy-Item -LiteralPath $profileLockPath -Destination (Join-Path $txDir 'pnpm-lock.yaml.withdrawn') -Force -ErrorAction SilentlyContinue
-                Remove-Item -LiteralPath $profileLockPath -Force
+            } catch {
+                $issues.Add("official-link-inspect-failed:$($_.Exception.Message)")
+                $manualSteps.Add("Inspect '$officialLink' manually after checking why inspection failed.")
             }
         }
 
-        if ($state.createdStable) {
-            $stableInfo = Get-ZhiyinLinkInfo $stableDir
-            if ($stableInfo.exists -and $stableInfo.isDirectory -and (-not $stableInfo.isReparsePoint)) {
-                Remove-Item -LiteralPath $stableDir -Recurse -Force
-            } elseif ($stableInfo.exists) {
-                $issues.Add('new-stable-dir-unexpected-type-preserved')
+        # R2: Independently restore profile package.json and pnpm-lock.yaml.
+        if ($state.cliInvoked -or $state.updatedProfile) {
+            try {
+                $needPkgRestore = (-not (Test-Path -LiteralPath $profilePkgPath -PathType Leaf)) -or ((Get-ZhiyinFileSha256 $profilePkgPath) -ne $originalPkgSha256)
+                if ($needPkgRestore) {
+                    if (Test-Path -LiteralPath $profilePkgPath -PathType Leaf) {
+                        Copy-Item -LiteralPath $profilePkgPath -Destination (Join-Path $txDir 'package.json.withdrawn') -Force -ErrorAction SilentlyContinue
+                    }
+                    $restoreTmp = Join-Path $profileDir ('.zhiyin-rollback-' + [guid]::NewGuid().ToString('N') + '.tmp')
+                    [IO.File]::WriteAllBytes($restoreTmp, $originalPkgBytes)
+                    if (Test-Path -LiteralPath $profilePkgPath -PathType Leaf) {
+                        [IO.File]::Replace($restoreTmp, $profilePkgPath, (Join-Path $txDir 'package.json.withdrawn'), $false)
+                    } else {
+                        Move-Item -LiteralPath $restoreTmp -Destination $profilePkgPath -Force
+                    }
+                }
+            } catch {
+                $issues.Add("package.json-restore-failed:$($_.Exception.Message)")
+                $manualSteps.Add("Restore '$profilePkgPath' from backup '$(Join-Path $txDir 'package.json.original')'.")
+            }
+
+            try {
+                if ($hadLockfile) {
+                    $needLockRestore = (-not (Test-Path -LiteralPath $profileLockPath -PathType Leaf)) -or ((Get-ZhiyinFileSha256 $profileLockPath) -ne $originalLockSha256)
+                    if ($needLockRestore) {
+                        $lockTmp = Join-Path $profileDir ('.zhiyin-lock-rb-' + [guid]::NewGuid().ToString('N') + '.tmp')
+                        [IO.File]::WriteAllBytes($lockTmp, $originalLockBytes)
+                        if (Test-Path -LiteralPath $profileLockPath -PathType Leaf) {
+                            [IO.File]::Replace($lockTmp, $profileLockPath, (Join-Path $txDir 'pnpm-lock.yaml.withdrawn'), $false)
+                        } else {
+                            Move-Item -LiteralPath $lockTmp -Destination $profileLockPath -Force
+                        }
+                    }
+                } elseif ($state.cliInvoked -and (Test-Path -LiteralPath $profileLockPath -PathType Leaf)) {
+                    Copy-Item -LiteralPath $profileLockPath -Destination (Join-Path $txDir 'pnpm-lock.yaml.withdrawn') -Force -ErrorAction SilentlyContinue
+                    Remove-Item -LiteralPath $profileLockPath -Force
+                }
+            } catch {
+                $issues.Add("pnpm-lock.yaml-restore-failed:$($_.Exception.Message)")
+                if ($hadLockfile) {
+                    $manualSteps.Add("Restore '$profileLockPath' from backup '$(Join-Path $txDir 'pnpm-lock.yaml.original')'.")
+                } else {
+                    $manualSteps.Add("Inspect unexpected lockfile '$profileLockPath' manually (withdrawn copy may be under '$txDir').")
+                }
             }
         }
 
-        # Strict post-rollback verification before marking rolled-back
-        if (-not (Test-Path -LiteralPath $profilePkgPath -PathType Leaf) -or ((Get-ZhiyinFileSha256 $profilePkgPath) -ne $originalPkgSha256)) {
+        # R3: Conservatively preserve staging version directory instead of recursively deleting it.
+        if ($state.createdStable -and (Test-ZhiyinPathPresent $stableDir)) {
+            $issues.Add('staging-dir-preserved-manual-cleanup-required')
+            $preserved.Add([ordered]@{
+                path = $stableDir
+                kind = 'staging-directory'
+                reason = 'Failed installation staging directory preserved conservatively without recursive deletion to avoid removing concurrently replaced or foreign files.'
+            })
+            $manualSteps.Add("Inspect '$stableDir' manually; if it contains no foreign or concurrently placed files you need to keep, remove it manually before retrying install.")
+        }
+
+        # R4: Honest post-rollback verification of each component independently.
+        $pkgOk = (Test-Path -LiteralPath $profilePkgPath -PathType Leaf) -and ((Get-ZhiyinFileSha256 $profilePkgPath) -eq $originalPkgSha256)
+        $state.profileRestored = $pkgOk
+        if (-not $pkgOk) {
             $issues.Add('package.json-sha256-mismatch')
         }
-        if ($hadLockfile) {
-            if (-not (Test-Path -LiteralPath $profileLockPath -PathType Leaf) -or ((Get-ZhiyinFileSha256 $profileLockPath) -ne $originalLockSha256)) {
-                $issues.Add('pnpm-lock.yaml-sha256-mismatch')
-            }
-        } elseif (Test-Path -LiteralPath $profileLockPath -PathType Leaf) {
-            $issues.Add('unexpected-pnpm-lock.yaml-remained')
+
+        $lockOk = if ($hadLockfile) {
+            (Test-Path -LiteralPath $profileLockPath -PathType Leaf) -and ((Get-ZhiyinFileSha256 $profileLockPath) -eq $originalLockSha256)
+        } else {
+            -not (Test-Path -LiteralPath $profileLockPath -PathType Leaf)
         }
-        if (Test-ZhiyinPathPresent $officialLink) {
+        $state.lockfileRestored = $lockOk
+        if (-not $lockOk) {
+            if ($hadLockfile) { $issues.Add('pnpm-lock.yaml-sha256-mismatch') }
+            else { $issues.Add('unexpected-pnpm-lock.yaml-remained') }
+        }
+
+        $linkAbsent = -not (Test-ZhiyinPathPresent $officialLink)
+        $state.linkRestored = $linkAbsent
+        if (-not $linkAbsent) {
             $issues.Add('official-link-remained')
         }
-        if ($state.createdStable -and (Test-ZhiyinPathPresent $stableDir)) {
-            $issues.Add('new-stable-dir-remained')
-        }
+
+        $state.preservedPaths = @($preserved.ToArray())
+        $state.manualRecoverySteps = @($manualSteps.ToArray())
 
         if ($issues.Count -eq 0) {
             $state.rollbackVerified = $true
@@ -290,15 +341,18 @@ try {
             Save-Tx
         } else {
             $state.rollbackVerified = $false
-            $state.rollbackIssues = @($issues)
+            $state.rollbackIssues = @($issues.ToArray())
             $state.phase = 'rollback-unverified'
             Save-Tx
-            throw "Install failed ($err) and post-rollback verification found unrecovered state ($($issues -join ', ')). Transaction evidence preserved at $txDir."
+            $preservedSummary = if ($preserved.Count -gt 0) { " Preserved: $(($preserved | ForEach-Object { $_.path }) -join '; ')." } else { '' }
+            throw "Install failed ($err). Conservative rollback stopped with unverified/preserved items ($($issues -join ', ')). Restored: profile=$pkgOk lockfile=$lockOk linkAbsent=$linkAbsent.$preservedSummary Transaction evidence preserved at $txDir."
         }
     } catch {
         if ($state.phase -ne 'rollback-unverified') {
             $state.rollbackVerified = $false
-            $state.rollbackIssues = @($issues + @("$($_)"))
+            $state.rollbackIssues = @($issues.ToArray() + @("$($_)"))
+            $state.preservedPaths = @($preserved.ToArray())
+            $state.manualRecoverySteps = @($manualSteps.ToArray())
             $state.phase = 'rollback-failed'
             Save-Tx
             throw "Install failed ($err) AND rollback failed ($_). Original backup and transaction evidence preserved at $txDir"
