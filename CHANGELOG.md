@@ -2,7 +2,7 @@
 
 All notable changes to **Zhiyin · Time to Think (`dsh-video-v2`)** are documented here.
 
-## [1.0.0-beta.1] - Public Beta Candidate
+## [1.0.0-beta.1] - 2026-12-20 (Public Beta Pre-release)
 
 Changes for Windows x64 and DSH NEXT Desktop
 

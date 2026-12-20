@@ -17,12 +17,14 @@
 
 <p align="center">
   <a href="./README.md">English</a> &nbsp;|&nbsp;
-  <a href="./AGENTS.md">AI Agent 辅助安装</a> &nbsp;|&nbsp;
-  <a href="./docs/QUICKSTART.md">快速入门</a> &nbsp;|&nbsp;
-  <a href="./docs/ARCHITECTURE.md">系统架构</a> &nbsp;|&nbsp;
+  <a href="./docs/FIRST_RUN.zh-CN.md">新手指南</a> &nbsp;|&nbsp;
+  <a href="./AGENTS.md">AI Agent 安装</a> &nbsp;|&nbsp;
+  <a href="./docs/QUICKSTART.md">手动安装</a> &nbsp;|&nbsp;
   <a href="./docs/LOCAL_ASR.md">可选本地 ASR</a> &nbsp;|&nbsp;
   <a href="./docs/PRIVACY_AND_COST.md">隐私与费用</a> &nbsp;|&nbsp;
-  <a href="./LICENSING_FAQ.md">授权 FAQ</a>
+  <a href="./docs/KNOWN_LIMITS.md">已知限制</a> &nbsp;|&nbsp;
+  <a href="https://github.com/chinjason101-lang/zhiyin-time-to-think/releases/tag/v1.0.0-beta.1">版本下载</a> &nbsp;|&nbsp;
+  <a href="https://github.com/chinjason101-lang/zhiyin-time-to-think/issues">问题反馈</a>
 </p>
 
 ---
@@ -80,7 +82,7 @@
 > 2. **具备经你授权的本机操作能力**：AI Agent 须具备受控的本机 Windows 终端与文件操作能力，且不会擅自修改系统代理/DNS/安全策略或索要你的私人凭据。
 > 3. **目标宿主环境实际兼容**：`v1.0.0-beta.1` 当前仅支持 **Windows x64 + DSH NEXT Desktop（已在 `2.0.24-next` 验证）**。
 >
-> *发布状态说明：当前处于 `v1.0.0-beta.1` 首发候选阶段；本地安装与宿主实载已完成验证，远端 GitHub 标签与 Release 安装地址将在正式发布后生效并另行完成真实远端安装验收。*
+> *版本说明：当前发布版本为 Public Beta（`v1.0.0-beta.1`，预发布版）。请在安装前查阅 [已知限制](./docs/KNOWN_LIMITS.md)；切勿在聊天或公开 Issue 中发送 API Key、Cookie 或未脱敏的诊断输出。*
 
 ### 方式二：手动快速上手（默认云端 ASR 路径）
 
@@ -93,7 +95,7 @@
    - **yt-dlp**：`winget install yt-dlp.yt-dlp`
    - **PowerShell 7（`pwsh.exe`）**：`winget install Microsoft.PowerShell`（用于 DPAPI 加密保存云端 ASR 凭据与本机设置面板；缺失时插件安全降级不崩溃）
    - *（说明：**Git** 仅在使用下方 `git clone` 获取源码或安装可选本地 ASR 时需要；采用源码 ZIP 下载方式无需安装 Git。）*
-2. **获取完整官方源码并进入仓库根目录** *（远端 `v1.0.0-beta.1` 标签与 Release 压缩包在正式发布后生效；正式发布前不宣称远端安装已完成验收）*：
+2. **获取完整官方源码并进入仓库根目录** *（固定版本标签 `v1.0.0-beta.1`）*：
    - **使用 Git 克隆固定版本**：
      ```powershell
      git clone --branch v1.0.0-beta.1 --depth 1 https://github.com/chinjason101-lang/zhiyin-time-to-think.git "$env:LOCALAPPDATA\Zhiyin-Source"
@@ -127,6 +129,22 @@
 升级与卸载：
 - 升级：`powershell -ExecutionPolicy Bypass -File scripts/upgrade.ps1`
 - 卸载（默认保留用户凭据与本地 ASR 模型；加 `-PurgeData` 彻底清理）：`powershell -ExecutionPolicy Bypass -File scripts/uninstall.ps1`
+
+---
+
+## 版本下载、常见问题与问题反馈
+
+- **版本下载（`v1.0.0-beta.1` · Pre-release）**：前往 [GitHub Release 页面](https://github.com/chinjason101-lang/zhiyin-time-to-think/releases/tag/v1.0.0-beta.1) 查看版本说明，并按需下载可选的 Windows x64 本地 ASR 原生组件包（`zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip`）与 [`SHA256SUMS.txt`](https://github.com/chinjason101-lang/zhiyin-time-to-think/releases/download/v1.0.0-beta.1/SHA256SUMS.txt) *（仅使用云端 ASR 时无需下载）*。完整变更记录见 [`CHANGELOG.md`](./CHANGELOG.md)。
+- **首次使用、常见问题与排障入口**：
+  - 首次上手与常见故障排查（看不到工具、视频无法读取、代理配置、本地转写暂停、费用核对）：[`docs/FIRST_RUN.zh-CN.md`](./docs/FIRST_RUN.zh-CN.md)
+  - 手动安装、升级、同版修复与事务恢复：[`docs/QUICKSTART.md`](./docs/QUICKSTART.md)
+  - 本地离线 ASR 硬件要求、安装与校验：[`docs/LOCAL_ASR.md`](./docs/LOCAL_ASR.md)
+  - 隐私边界、费用估价与核价说明：[`docs/PRIVACY_AND_COST.md`](./docs/PRIVACY_AND_COST.md)
+  - 系统架构与已知限制：[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) · [`docs/KNOWN_LIMITS.md`](./docs/KNOWN_LIMITS.md)
+- **问题反馈、安全漏洞与贡献**：
+  - Bug 反馈与功能建议请前往 [GitHub Issues](https://github.com/chinjason101-lang/zhiyin-time-to-think/issues)（无需签署 CLA；提交日志前请务必脱敏，禁止附带密钥、Cookie 或个人路径）。
+  - 疑似安全漏洞请按 [`SECURITY.md`](./SECURITY.md) 私密上报，切勿公开提交 Issue。
+  - 代码与文档贡献规则请见 [`CONTRIBUTING.md`](./CONTRIBUTING.md) 与 [`LICENSING_FAQ.md`](./LICENSING_FAQ.md)。
 
 ---
 

@@ -14,12 +14,14 @@
 
 <p align="center">
   <a href="./README.zh-CN.md">简体中文</a> &nbsp;|&nbsp;
-  <a href="./AGENTS.md">AI Agent Assisted Install</a> &nbsp;|&nbsp;
+  <a href="./docs/FIRST_RUN.zh-CN.md">中文新手指南</a> &nbsp;|&nbsp;
+  <a href="./AGENTS.md">AI Agent Install</a> &nbsp;|&nbsp;
   <a href="./docs/QUICKSTART.md">Quickstart</a> &nbsp;|&nbsp;
-  <a href="./docs/ARCHITECTURE.md">Architecture</a> &nbsp;|&nbsp;
   <a href="./docs/LOCAL_ASR.md">Optional Local ASR</a> &nbsp;|&nbsp;
   <a href="./docs/PRIVACY_AND_COST.md">Privacy &amp; Cost</a> &nbsp;|&nbsp;
-  <a href="./LICENSING_FAQ.md">Licensing FAQ</a>
+  <a href="./docs/KNOWN_LIMITS.md">Known Limits</a> &nbsp;|&nbsp;
+  <a href="https://github.com/chinjason101-lang/zhiyin-time-to-think/releases/tag/v1.0.0-beta.1">Releases</a> &nbsp;|&nbsp;
+  <a href="https://github.com/chinjason101-lang/zhiyin-time-to-think/issues">Issues</a>
 </p>
 
 ---
@@ -75,7 +77,7 @@ Please read Zhiyin's official GitHub repository (https://github.com/chinjason101
 > **Important Boundaries (Please Check All 3 Conditions)**:
 > 1. **Reading docs != installing**: An AI client that can read GitHub pages still cannot install Zhiyin unless it also has user-authorized local Windows shell/filesystem execution.
 > 2. **Compatible host required**: Zhiyin `v1.0.0-beta.1` currently supports **Windows x64 + DSH NEXT Desktop (verified on `2.0.24-next`)** only.
-> 3. **Pre-release notice**: `v1.0.0-beta.1` is currently a verified local release candidate; remote GitHub tag/Release installation URLs will take effect and undergo live remote installation verification only after official publication.
+> 3. **Public Beta (`v1.0.0-beta.1`) notice**: This is a Public Beta pre-release. Review [`docs/KNOWN_LIMITS.md`](./docs/KNOWN_LIMITS.md) for current platform and feature boundaries; never send API keys, cookies, or unredacted diagnostics to chat or public issues.
 
 ### Option 2: Manual Quickstart (Cloud ASR Default)
 
@@ -88,7 +90,7 @@ Full step-by-step guide (including Alibaba Cloud Bailian API Key, Beijing worksp
    - **yt-dlp** (`winget install yt-dlp.yt-dlp`)
    - **PowerShell 7 (`pwsh.exe`)** (`winget install Microsoft.PowerShell`) — required for DPAPI Cloud ASR credential storage & local settings panel (plugin degrades safely without crashing if absent)
    - *(Optional: **Git** is only required if you clone with `git clone` below or later install Optional Local ASR; ZIP download does not require Git.)*
-2. **Obtain the official repository source and enter its directory** *(remote tag `v1.0.0-beta.1` and Release ZIP take effect after official publication; remote installation has not yet been live-verified prior to release)*:
+2. **Obtain the official repository source and enter its directory** *(tagged Public Beta `v1.0.0-beta.1`)*:
    - **With Git**:
      ```powershell
      git clone --branch v1.0.0-beta.1 --depth 1 https://github.com/chinjason101-lang/zhiyin-time-to-think.git "$env:LOCALAPPDATA\Zhiyin-Source"
@@ -121,6 +123,14 @@ Full step-by-step guide (including Alibaba Cloud Bailian API Key, Beijing worksp
 To upgrade or uninstall cleanly:
 - Upgrade: `powershell -ExecutionPolicy Bypass -File scripts/upgrade.ps1`
 - Uninstall (keeps user data by default; add `-PurgeData` to remove): `powershell -ExecutionPolicy Bypass -File scripts/uninstall.ps1`
+
+---
+
+## Releases, Troubleshooting & Feedback
+
+- **GitHub Release (`v1.0.0-beta.1` · Pre-release)**: Download optional Windows x64 Local ASR native runtime binaries (`zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip`) and verify hashes with [`SHA256SUMS.txt`](https://github.com/chinjason101-lang/zhiyin-time-to-think/releases/download/v1.0.0-beta.1/SHA256SUMS.txt) on the [Release page](https://github.com/chinjason101-lang/zhiyin-time-to-think/releases/tag/v1.0.0-beta.1) *(not needed for Cloud-only mode)*. Full release notes live in [`CHANGELOG.md`](./CHANGELOG.md).
+- **First-Run, FAQ & Troubleshooting**: Start with [`docs/FIRST_RUN.zh-CN.md`](./docs/FIRST_RUN.zh-CN.md) (guided setup and common troubleshooting), [`docs/QUICKSTART.md`](./docs/QUICKSTART.md) (manual setup & transaction recovery), [`docs/LOCAL_ASR.md`](./docs/LOCAL_ASR.md), [`docs/PRIVACY_AND_COST.md`](./docs/PRIVACY_AND_COST.md), [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md), and [`docs/KNOWN_LIMITS.md`](./docs/KNOWN_LIMITS.md).
+- **Issues, Security & Contributions**: Report bugs or suggest features in [GitHub Issues](https://github.com/chinjason101-lang/zhiyin-time-to-think/issues) *(no CLA required; redact any private paths or keys)*. Report security issues privately per [`SECURITY.md`](./SECURITY.md). Pull Requests follow [`CONTRIBUTING.md`](./CONTRIBUTING.md).
 
 ---
 

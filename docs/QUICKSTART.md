@@ -13,7 +13,7 @@ This guide walks you through installing and configuring **Zhiyin · Time to Thin
 
 首次加载后，别把 9 个工具当成视频处理成功。请在本机设置中选好转写方式，试一条能匿名播放的短视频，再检查报告是否回到当前对话。
 
-**Native bundle, after publication** — `github:chinjason101-lang/zhiyin-time-to-think#v1.0.0-beta.1&path:plugin`. Use the full source for diagnosis. Pass only the plugin directory to the bundle installer.
+**Native bundle (`v1.0.0-beta.1`)** — `github:chinjason101-lang/zhiyin-time-to-think#v1.0.0-beta.1&path:plugin`. Use the full source for diagnosis. Pass only the plugin directory to the bundle installer.
 
 ## Step 1: Install Prerequisites
 
@@ -37,7 +37,7 @@ This guide walks you through installing and configuring **Zhiyin · Time to Thin
 
 Acquire the full official repository before running `scripts/doctor.ps1` (which lives in `scripts/`, not inside `plugin/`).
 
-> **Pre-release Notice / 预发布说明**: Remote GitHub tag `v1.0.0-beta.1` and Release ZIP downloads take effect only after official publication and are **not** claimed as remote-verified prior to release.
+> **Public Beta Notice / 公开测试说明**: `v1.0.0-beta.1` is a Public Beta pre-release verified on **Windows x64 + DSH NEXT Desktop `2.0.24-next`**. See [`KNOWN_LIMITS.md`](./KNOWN_LIMITS.md) for current platform and feature boundaries.
 
 - **Option A — Clone pinned version with Git (`git clone`)**:
   ```powershell
@@ -45,7 +45,7 @@ Acquire the full official repository before running `scripts/doctor.ps1` (which 
   cd "$env:LOCALAPPDATA\Zhiyin-Source"
   ```
 - **Option B — Source ZIP download (no Git required)**:
-  Download the official `v1.0.0-beta.1` source ZIP from `https://github.com/chinjason101-lang/zhiyin-time-to-think` (Release / Tag page after publication), extract it to a clean folder outside `DSH_HOME`, and `cd` into the extracted repository root.
+  Download the official `v1.0.0-beta.1` source ZIP from `https://github.com/chinjason101-lang/zhiyin-time-to-think` (`v1.0.0-beta.1` Release / Tag page), extract it to a clean folder outside `DSH_HOME`, and `cd` into the extracted repository root.
 
 ---
 
@@ -88,7 +88,7 @@ For `rollback-unverified` or `rollback-failed`, check `recoveryStatus.profile`, 
 
 ### Option B: DSH Native `install_bundle` (Directly Inside DSH NEXT)
 
-Because `plugin/` declares `"dsh": { "bundle": { "patch": "./cordis.patch.yml", "platforms": ["win32"] } }` and ships its own complete mixed-license notices plus self-contained maintenance scripts (`plugin/scripts/open-settings.ps1` and `plugin/scripts/recover-task.ps1`), DSH NEXT's native `install_bundle` can install `plugin/` directly (using the verified local `<repo>\plugin` path, or after official publication `github:chinjason101-lang/zhiyin-time-to-think#v1.0.0-beta.1&path:plugin`). Always run Step 3 `doctor.ps1` first (never bypassing RC protection or multi-`DSH_HOME` confirmation), **confirm the currently running DSH NEXT instance uses your chosen `DSH_HOME`**, restart DSH NEXT, and re-run Step 5 `doctor.ps1`. After native installation, run settings or recovery with explicit `-DshHome "<chosen>"` when multiple instances exist: `<DSH_HOME>\profiles\desktop\node_modules\dsh-video-v2\scripts\open-settings.ps1 -DshHome "<chosen>"`.
+Because `plugin/` declares `"dsh": { "bundle": { "patch": "./cordis.patch.yml", "platforms": ["win32"] } }` and ships its own complete mixed-license notices plus self-contained maintenance scripts (`plugin/scripts/open-settings.ps1` and `plugin/scripts/recover-task.ps1`), DSH NEXT's native `install_bundle` can install `plugin/` directly (using the verified local `<repo>\plugin` path, or `github:chinjason101-lang/zhiyin-time-to-think#v1.0.0-beta.1&path:plugin`). Always run Step 3 `doctor.ps1` first (never bypassing RC protection or multi-`DSH_HOME` confirmation), **confirm the currently running DSH NEXT instance uses your chosen `DSH_HOME`**, restart DSH NEXT, and re-run Step 5 `doctor.ps1`. After native installation, run settings or recovery with explicit `-DshHome "<chosen>"` when multiple instances exist: `<DSH_HOME>\profiles\desktop\node_modules\dsh-video-v2\scripts\open-settings.ps1 -DshHome "<chosen>"`.
 
 > **Upgrading from an existing install or internal `1.0.0-rc.*` build?** `scripts/upgrade.ps1` only performs automatic upgrades when the existing entry is a verified `Junction` pointing to a real readable directory, the target version directory does not already exist, and the SemVer 2.0.0 direction is safe (refuses automatic downgrade of newer versions or overwrite of incomparable version strings). Plain physical directories, unsupported/unverifiable link targets, and target folder conflicts stop safely **before** modifying any files or registrations. Because SemVer 2.0.0 sorts `1.0.0-beta.1` lower than `1.0.0-rc.13.7`, pass `-AllowRcMigration` only for intentional RC migration, or `-ForceSameVersion` only for authorized same-version repair.
 

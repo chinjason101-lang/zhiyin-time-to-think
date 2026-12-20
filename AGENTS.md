@@ -3,9 +3,9 @@
 **Project**: **Zhiyin · Time to Think**（知音 · Time to Think, internal package `dsh-video-v2`）  
 **Purpose**: Audio-first, visual-on-demand, evidence-grounded video understanding plugin for **DSH NEXT Desktop** (requires only the DSH NEXT Desktop host; no extra memory, persona, or private plugins needed).
 **Official GitHub Repository**: `https://github.com/chinjason101-lang/zhiyin-time-to-think`  
-**Candidate Version**: `v1.0.0-beta.1` (Public Beta release candidate; **Source Available under `SUL-1.0`**, not an OSI-approved Open Source license; third-party modules retain `Apache-2.0` / `MIT`)
+**Published Version**: `v1.0.0-beta.1` (Public Beta pre-release; **Source Available under `SUL-1.0`**, not an OSI-approved Open Source license; third-party modules retain `Apache-2.0` / `MIT`)
 
-> **Release & Remote Verification Notice**: This guide reflects the verified local installation mechanism for `v1.0.0-beta.1`. Remote GitHub tag cloning (`v1.0.0-beta.1`), remote GitHub Release asset download, and remote `github:chinjason101-lang/zhiyin-time-to-think#v1.0.0-beta.1&path:plugin` take effect only **after** official publication and have **not** yet undergone live remote installation verification. Do not claim remote installation is verified prior to official release.
+> **Public Beta Scope Notice**: `v1.0.0-beta.1` is a Public Beta pre-release verified on **Windows x64 + DSH NEXT Desktop `2.0.24-next`**. Always verify the pinned tag (`v1.0.0-beta.1`), confirm the target `DSH_HOME` before installing, and report honestly which steps actually succeeded on the user's machine.
 
 ---
 
@@ -73,14 +73,13 @@ Do **not** introduce new installers, background services, or wrapper frameworks.
 ### Step 1: Obtain Full Official Repository & Diagnostic Scripts
 Acquire the full repository into a clean folder **outside `DSH_HOME`** and `cd` into the repository root (the folder containing both `scripts/doctor.ps1` and `plugin/`):
 
-- **Option A — `git clone` (requires Git; pinned tag takes effect after official publication)**:
+- **Option A — `git clone` (requires Git; pinned tag `v1.0.0-beta.1`)**:
   ```powershell
   git clone --branch v1.0.0-beta.1 --depth 1 https://github.com/chinjason101-lang/zhiyin-time-to-think.git "$env:LOCALAPPDATA\Zhiyin-Source"
   cd "$env:LOCALAPPDATA\Zhiyin-Source"
   ```
 - **Option B — Source ZIP download (no Git required)**:
-  Download the official `v1.0.0-beta.1` source ZIP from the GitHub Release/Tag page (available after official publication), extract it to a clean folder outside `DSH_HOME`, and `cd` into the extracted repository root.
-- *(Pre-release local testing only: use the author-provided local candidate directory directly; do not claim remote clone/ZIP has been verified prior to publication.)*
+  Download the official `v1.0.0-beta.1` source ZIP from the GitHub Release/Tag page, extract it to a clean folder outside `DSH_HOME`, and `cd` into the extracted repository root.
 
 ### Step 2: Inspect Environment & Existing Plugins (Read-Only, No Paid Model Calls)
 From the repository root, run `scripts/doctor.ps1` in JSON mode:
@@ -149,7 +148,7 @@ Both routes require completing Step 2 diagnostics and Step 3 user authorization 
 
 - **Route A — Inside DSH NEXT using native `install_bundle` tool**:
   - **Verify the active host matches the chosen `DSH_HOME`**: External `doctor.ps1 -DshHome "<chosen>"` does **not** switch which instance DSH NEXT Desktop is running. Confirm the running DSH NEXT instance uses the user's selected `DSH_HOME` before calling `install_bundle`.
-  - Invoke `install_bundle` targeting the verified local absolute path `<repo>\plugin` (or, **after official publication** and with user approval, `github:chinjason101-lang/zhiyin-time-to-think#v1.0.0-beta.1&path:plugin`—never bypassing Step 2 RC protection, multi-`DSH_HOME` confirmation, or user authorization).
+  - Invoke `install_bundle` targeting the verified local absolute path `<repo>\plugin` (or, with user approval, `github:chinjason101-lang/zhiyin-time-to-think#v1.0.0-beta.1&path:plugin`—never bypassing Step 2 RC protection, multi-`DSH_HOME` confirmation, or user authorization).
   - After `install_bundle` finishes, ask the user to **restart DSH NEXT Desktop**, then proceed to Step 5.
 - **Route B — External Agent / CLI using official scripts**:
   - Check `dshProcessRunning`: if `true`, ask the user to **quit DSH NEXT Desktop completely** before proceeding.
@@ -196,7 +195,7 @@ Report installation complete **only when ALL checks pass** (do not rely on `pers
 ### Step 7: Optional Local Offline ASR (Only If User Explicitly Requests It)
 Default Cloud ASR requires **no** prebuilt binaries. Only if the user explicitly wants offline local ASR and confirms **`>= 9 GiB` free physical RAM**, **at least 15 GB free disk**, **Python 3.12 (64-bit)**, and **Git**, choose one of two mutually exclusive paths (`setup-local-asr.ps1` verifies runnable 64-bit Python 3.12—refusing WindowsApps Store aliases or wrong versions and prompting for `-PythonPath`—and pins `CrispStrobe/CrispASR` commit `fc2547e8609ba66b533eb7bf4aaa2a4f90dd795f` using `git status --porcelain --untracked-files=all` and `git checkout --no-overwrite-ignore --detach` without cleaning user files, editing Git config, or modifying explicit `-CrispAsrDir`; see [`docs/LOCAL_ASR.md`](./docs/LOCAL_ASR.md)):
 
-- **Path A — User already downloaded & verified `zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip`** (from the official GitHub Release once published):
+- **Path A — User already downloaded & verified `zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip`** (from the `v1.0.0-beta.1` GitHub Release):
   1. Verify the local ZIP SHA-256 against `SHA256SUMS.txt` before extraction:
      ```powershell
      Get-FileHash .\zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip -Algorithm SHA256
@@ -206,7 +205,7 @@ Default Cloud ASR requires **no** prebuilt binaries. Only if the user explicitly
      ```powershell
      powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -DshHome "<chosen>" -All -NativeZip ".\zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip"
      ```
-- **Path B — User has NOT downloaded the Release ZIP yet** (effective after official GitHub Release publication):
+- **Path B — User has NOT downloaded the Release ZIP yet** (downloads directly from the `v1.0.0-beta.1` GitHub Release with `SHA256SUMS.txt` verification):
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -DshHome "<chosen>" -All
   ```

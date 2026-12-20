@@ -30,4 +30,4 @@
 - Under SemVer 2.0.0, `1.0.0-beta.1` sorts lower than internal pre-release `1.0.0-rc.13.7`.
 - `scripts/install.ps1` and `scripts/upgrade.ps1` explicitly refuse to overwrite an existing `1.0.0-rc.*` installation unless `-AllowRcMigration` is passed.
 
-A Desktop host service test does not establish native Electron window behavior on every machine. Verify the installed version after restart. GitHub tag and asset URLs require the published release. No paid Cloud account is tested by Doctor.
+A Desktop host service test does not establish native Electron window behavior on every machine. Verify the installed `v1.0.0-beta.1` version and 9 registered tools after restarting DSH NEXT Desktop; `scripts/doctor.ps1` performs local diagnostics only and does not test paid Cloud ASR accounts.

@@ -4,7 +4,7 @@ Local ASR (`CrispASR` + `FireRedASR2-AED` FP32 GGUF + `FireRedVAD`) is **100% op
 
 ## 给首次安装者
 
-请让 DSH 助手检查可用内存和磁盘，再下载本地组件。正式发布后可从完整仓库运行下方 `-All` 流程。若已有原生 ZIP，请带上 `-NativeZip`。无需百炼 Key。看到 `ready: true` 后重启 DSH，发送“本地 ASR 分析”加一条有人说话的短视频链接。若检查失败，先修复列出的组件，勿删旧模型或降低内存门槛。
+请让 DSH 助手检查可用内存和磁盘，再下载本地组件。可从完整仓库运行下方 `-All` 流程。若已有原生 ZIP，请带上 `-NativeZip`。无需百炼 Key。看到 `ready: true` 后重启 DSH，发送“本地 ASR 分析”加一条有人说话的短视频链接。若检查失败，先修复列出的组件，勿删旧模型或降低内存门槛。
 
 ## Hardware & Software Requirements
 
@@ -46,7 +46,7 @@ Local ASR assets live outside the plugin version directory so plugin upgrades ne
    Get-Content .\SHA256SUMS.txt
    powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -All -NativeZip ".\zhiyin-local-asr-win-x64-v1.0.0-beta.1.zip"
    ```
-2. **Have NOT downloaded the Release ZIP yet** *(uses built-in GitHub Release download + `SHA256SUMS.txt` verification; takes effect after official Release publication)*:
+2. **Have NOT downloaded the Release ZIP yet** *(uses built-in GitHub Release download + `SHA256SUMS.txt` verification from the `v1.0.0-beta.1` Release)*:
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1 -All
    ```
